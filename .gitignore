@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.ruff_cache/
+# never commit real configs: they contain your bot token
+config.toml
+*.local.toml

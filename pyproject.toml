@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sysbot"
+version = "1.0.0"
+description = "Telegram bot that monitors Linux and NVIDIA GPU servers over SSH: queries, process origins and SRE-style push alerts."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["telegram", "monitoring", "gpu", "nvidia", "sre", "alerting", "ssh", "devops"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Monitoring",
+]
+
+[project.scripts]
+sysbot = "sysbot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP"]
+ignore = ["UP031", "E731", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/sysbot/collector.py" = ["UP"]  # must stay Python 3.7 compatible: runs on the monitored hosts

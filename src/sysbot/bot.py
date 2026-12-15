@@ -1,0 +1,337 @@
+"""The bot: one Telegram chat interface over many monitored hosts."""
+import logging
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from . import __version__
+from .fmt import dur, esc, strip_html
+from .host import HostWorker
+from .lifecycle import HEARTBEATS, LAST_WORDS, State, beat, comeback_message, guarded, sd_notify, watchdog_loop
+from .monitor import LEVEL_ICON
+from .render import (
+    render_disk,
+    render_gpu,
+    render_new,
+    render_origins,
+    render_overview_line,
+    render_proc,
+    render_status,
+    render_top,
+)
+from .telegram import Telegram, command_of
+
+log = logging.getLogger("sysbot")
+
+COMMANDS = [
+    ("status", "Overview of all hosts, or one: /status HOST"),
+    ("hosts", "Monitored hosts and their state"),
+    ("gpu", "GPU detail and GPU processes [HOST]"),
+    ("top", "Top CPU processes [HOST] [N]"),
+    ("mem", "Top RAM processes [HOST] [N]"),
+    ("vram", "Top VRAM processes [HOST] [N]"),
+    ("new", "Recently started processes [HOST] [MIN] [all]"),
+    ("origins", "Usage grouped by origin [HOST]"),
+    ("proc", "Process detail: /proc PID [HOST]"),
+    ("disk", "Filesystems [HOST]"),
+    ("alerts", "Active alerts [HOST]"),
+    ("mute", "Mute non-critical alerts [HOST] [MIN]"),
+    ("unmute", "Unmute [HOST]"),
+    ("config", "Effective settings for a host"),
+    ("help", "Help"),
+]
+FLAGS = {"/new": {"all"}}
+EX_CONFIG, EX_TEMPFAIL = 78, 75
+
+
+class Bot:
+    def __init__(self, config, dry_run=False, telegram=None, collectors=None):
+        self.cfg = config
+        self.dry = dry_run
+        self.quiet = False
+        self.tg = None if dry_run or config.token == "" and telegram is None else (telegram or Telegram(config.token))
+        self.state = State(config.state_dir)
+        self._last_state_write = 0
+        collectors = collectors or {}
+        self.workers = [HostWorker(h, self._notify, on_snapshot=self._snapshot_done,
+                                   collector=collectors.get(h.name)) for h in config.hosts]
+        self.by_name = {w.name.lower(): w for w in self.workers}
+
+    # ------------------------------------------------------------------ output
+    def _notify(self, level, text):
+        if self.quiet:
+            return
+        msg = "%s %s" % (LEVEL_ICON.get(level, ""), text)
+        if self.tg is None:
+            print("---- [%s] %s\n%s\n" % (level, time.strftime("%H:%M:%S"), strip_html(msg)), flush=True)
+            return
+        for c in self.cfg.chat_ids:
+            self.tg.send(c, msg)
+
+    def _snapshot_done(self, worker):
+        now = time.time()
+        if self.dry or now - self._last_state_write < 10:
+            return
+        self._last_state_write = now
+        self.state.write(self.boots())
+
+    def boots(self):
+        return {w.name: w.snap.raw["boot_time"] for w in self.workers if w.snap is not None}
+
+    def hosts_desc(self):
+        names = [w.name for w in self.workers]
+        return "<b>%s</b>" % esc(", ".join(names)) if len(names) <= 6 else "%d hosts" % len(names)
+
+    # ------------------------------------------------------------------ commands
+    def help_text(self):
+        lines = ["<b>sysbot %s</b>, watching %s" % (__version__, self.hosts_desc()), ""]
+        lines += ["/%s: %s" % (c, esc(d)) for c, d in COMMANDS]
+        lines += ["", "Without HOST, commands cover every host."]
+        return "\n".join(lines)
+
+    def _select(self, cmd, args):
+        """Split args into (workers, numbers, flags) or return an error string."""
+        sel, nums, flags = [], [], set()
+        for a in args:
+            w = self.by_name.get(a.lower())
+            if w is not None:
+                if w not in sel:
+                    sel.append(w)
+            elif a.lstrip("-").isdigit():
+                nums.append(int(a))
+            elif a.lower() in FLAGS.get(cmd, ()):
+                flags.add(a.lower())
+            else:
+                return "Unknown host or argument %r. Hosts: %s" % (esc(a), esc(", ".join(w.name for w in self.workers)))
+        return sel or list(self.workers), nums, flags
+
+    def _snap_or_reason(self, w):
+        with w.lock:
+            snap = w.snap
+        if snap is None:
+            return None, "<b>[%s]</b> no data yet%s" % (esc(w.name), ": " + esc(w.last_error) if w.last_error else "")
+        note = ""
+        if time.time() - snap.ts > 3 * w.host["poll_secs"]:
+            note = "\n⚠ data is %s old%s" % (dur(time.time() - snap.ts),
+                                             ": " + esc(w.last_error) if w.last_error else "")
+        return snap, note
+
+    def handle(self, text):
+        cmd, args = command_of(text)
+        if cmd is None:
+            return None
+        if cmd in ("/start", "/help"):
+            return self.help_text()
+        picked = self._select(cmd, args)
+        if isinstance(picked, str):
+            return picked
+        workers, nums, flags = picked
+        explicit = len(workers) < len(self.workers) or len(self.workers) == 1
+
+        if cmd == "/hosts":
+            return self._hosts_text()
+        if cmd == "/mute":
+            minutes = nums[0] if nums else 60
+            for w in workers:
+                w.monitor.muted_until = time.time() + minutes * 60
+            return "🔕 Non-critical alerts muted for %d min on %s (critical alerts still arrive)." % (
+                minutes, esc(", ".join(w.name for w in workers)))
+        if cmd == "/unmute":
+            for w in workers:
+                w.monitor.muted_until = 0
+            return "🔔 Alerts unmuted on %s." % esc(", ".join(w.name for w in workers))
+        if cmd == "/config":
+            if not explicit:
+                return "Usage: /config HOST. Hosts: %s" % esc(", ".join(w.name for w in self.workers))
+            h = workers[0].host
+            return "<b>[%s]</b> → <code>%s</code>\n<pre>%s</pre>" % (
+                esc(h.name), esc(h.target), esc("\n".join("%s = %r" % kv for kv in sorted(h.opts.items()))))
+        if cmd == "/alerts":
+            out = []
+            for w in workers:
+                s = w.monitor.active_summary()
+                out.append("<b>[%s]</b> %s" % (esc(w.name), esc(s) if s else "no active alerts ✅"))
+            return "\n".join(out)
+        if cmd == "/proc":
+            if not nums:
+                return "Usage: /proc PID [HOST]"
+            found = []
+            for w in workers:
+                snap, note = self._snap_or_reason(w)
+                if snap is not None:
+                    r = render_proc(snap, nums[0])
+                    if r:
+                        found.append(r + note)
+            return "\n\n".join(found) or "PID %d not found on %s." % (nums[0], esc(", ".join(w.name for w in workers)))
+
+        renderers = {
+            "/status": None,
+            "/gpu": lambda s: render_gpu(s),
+            "/top": lambda s: render_top(s, nums[0] if nums else (12 if explicit else 5), "cpu"),
+            "/mem": lambda s: render_top(s, nums[0] if nums else (12 if explicit else 5), "mem"),
+            "/vram": lambda s: render_top(s, nums[0] if nums else 10, "gpu"),
+            "/new": lambda s: render_new(s, nums[0] if nums else 10, "all" in flags),
+            "/origins": lambda s: render_origins(s, nums[0] if nums else (15 if explicit else 8)),
+            "/disk": lambda s: render_disk(s),
+        }
+        if cmd not in renderers:
+            return "Unknown command. /help"
+        out = []
+        for w in workers:
+            snap, note = self._snap_or_reason(w)
+            if snap is None:
+                out.append("🔴 " + note)
+                continue
+            if cmd == "/status":
+                out.append((render_status(snap, w.monitor.active_summary()) if explicit else
+                            render_overview_line(snap, len(w.monitor.active()))) + note)
+            else:
+                out.append(renderers[cmd](snap) + note)
+        return "\n\n".join(out)
+
+    def _hosts_text(self):
+        lines = []
+        for w in self.workers:
+            snap = w.snap
+            if snap is None or (w.last_error and time.time() - snap.ts > 3 * w.host["poll_secs"]):
+                state = "🔴 " + esc(w.last_error or "no data yet")
+            else:
+                n = len(w.monitor.active())
+                state = "%s up %s, %d CPU, %d GPU%s" % ("🚨 %d alert%s ·" % (n, "s" if n > 1 else "") if n else "✅",
+                                                         dur(snap.raw["uptime"]), snap.raw["ncpu"], len(snap.gpus),
+                                                         " · muted" if w.monitor.muted_until > time.time() else "")
+            lines.append("<b>%s</b> (<code>%s</code>): %s" % (esc(w.name), esc(w.host.target), state))
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------ telegram
+    def telegram_loop(self):
+        offset = None
+        try:
+            self.tg.call("setMyCommands", commands=[{"command": c, "description": d[:256]} for c, d in COMMANDS])
+        except Exception as e:
+            log.warning("setMyCommands failed: %s", e)
+        while True:
+            beat("tg-poll")
+            try:
+                params = {"timeout": 25, "allowed_updates": ["message"]}
+                if offset:
+                    params["offset"] = offset
+                updates = self.tg.call("getUpdates", http_timeout=40, **params)
+            except Exception as e:
+                log.warning("getUpdates failed: %s: %s", type(e).__name__, e)
+                time.sleep(3)
+                continue
+            for u in updates:
+                offset = u["update_id"] + 1
+                msg = u.get("message") or {}
+                chat = msg.get("chat", {}).get("id")
+                text = msg.get("text", "")
+                if chat is None or not text.startswith("/"):
+                    continue
+                if chat not in self.cfg.chat_ids:
+                    # Unknown chat: only reveal its own id, to help first-time setup.
+                    if text.startswith(("/start", "/id")):
+                        self.tg.send(chat, "This chat's id is <code>%d</code>. Add it to <code>chat_ids</code> "
+                                           "in the sysbot config and restart the bot." % chat)
+                    log.info("ignored message from unauthorized chat %s", chat)
+                    continue
+                log.info("command from chat %s: %s", chat, text[:60])
+                try:
+                    reply = self.handle(text)
+                except Exception as e:
+                    log.exception("command failed")
+                    reply = "Error: %s" % esc(e)
+                if reply:
+                    self.tg.send(chat, reply)
+
+    # ------------------------------------------------------------------ lifecycle
+    def _start_workers(self):
+        for w in self.workers:
+            beat(w.heartbeat)
+            threading.Thread(target=guarded(w.heartbeat, w.loop), daemon=True, name=w.heartbeat).start()
+        deadline = time.time() + max(w.host["ssh_timeout"] for w in self.workers) + 5
+        for w in self.workers:
+            w.first_done.wait(max(0.1, deadline - time.time()))
+
+    def _limits(self):
+        limits = {"tg-poll": 300, "tg-sender": 900}
+        for w in self.workers:
+            limits[w.heartbeat] = w.stale_after
+        return limits
+
+    def _on_term(self, signum, frame):
+        name = signal.Signals(signum).name
+        if self.state.pause.exists():
+            why = "paused on purpose (%s exists, so the guardian won't restart it)" % self.state.pause
+        else:
+            try:
+                r = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True,
+                                   timeout=3).stdout.strip()
+            except Exception:
+                r = ""
+            why = ("this machine is shutting down or rebooting" if r == "stopping" else
+                   "got %s (systemctl stop / kill); if the guardian is installed it restarts within ~1 min" % name)
+        log.warning("received %s: %s", name, why)
+        sd_notify("STOPPING=1")
+        if LAST_WORDS[0]:
+            LAST_WORDS[0]("warn", "🛑 <b>sysbot stopping</b>: %s." % esc(why))
+        os._exit(0)
+
+    def run(self):
+        if not self.cfg.token:
+            log.error("no Telegram token: set [telegram] token in the config or SYSBOT_TELEGRAM_TOKEN")
+            sys.exit(EX_CONFIG)
+        if not self.state.acquire_lock():
+            log.error("another sysbot instance holds %s; exiting", self.state.lock)
+            sys.exit(EX_TEMPFAIL)
+        if not self.cfg.chat_ids:
+            log.warning("no chat_ids configured: send /start to the bot to learn your chat id")
+        chats = self.cfg.chat_ids
+        LAST_WORDS[0] = lambda level, text: self.tg.send_now(chats, "%s %s" % (LEVEL_ICON[level], text))
+        signal.signal(signal.SIGTERM, self._on_term)
+        signal.signal(signal.SIGINT, self._on_term)
+
+        prev_state, exit_rec = self.state.read(), self.state.take_exit()
+        beat("tg-poll")
+        threading.Thread(target=guarded("tg-poll", self.telegram_loop), daemon=True, name="tg-poll").start()
+        self._start_workers()
+        sd_notify("READY=1")
+        log.info("sysbot %s running: %d host(s)", __version__, len(self.workers))
+        if chats:
+            level, msg = comeback_message(prev_state, exit_rec, self.boots(),
+                                          [w.name for w in self.workers if w.snap is None], self.hosts_desc())
+            log.info("startup notice [%s]: %s", level, strip_html(msg))
+            self._notify(level, msg)
+        self.state.write(self.boots())
+        threading.Thread(target=guarded("watchdog", lambda: watchdog_loop(self._limits)), daemon=True,
+                         name="watchdog").start()
+        while True:
+            time.sleep(3600)
+
+    def run_dry(self):
+        """Monitor without Telegram; alerts go to stdout."""
+        self._start_workers()
+        print("dry run: watching %s; alerts print here. Ctrl-C to stop.\n" % strip_html(self.hosts_desc()),
+              flush=True)
+        while True:
+            time.sleep(3600)
+
+    def query(self, text, gap=3.0):
+        """One-shot: two collections per host (for CPU deltas), then answer a command as plain text."""
+        self.quiet = True
+        def twice(w):
+            w.poll_once()
+            time.sleep(gap)
+            w.poll_once()
+        threads = [threading.Thread(target=twice, args=(w,)) for w in self.workers]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return strip_html(self.handle(text) or "")
+
+
+__all__ = ["Bot", "HEARTBEATS"]

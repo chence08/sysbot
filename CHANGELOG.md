@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.0.0 (2026-12-16)
+
+First public release.
+
+- Monitor any number of Linux hosts from one Telegram bot, over SSH or locally. Nothing is installed on
+  the monitored hosts.
+- Queries: `/status`, `/hosts`, `/gpu`, `/top`, `/mem`, `/vram`, `/new`, `/origins`, `/proc`, `/disk`, `/alerts`.
+- Process origin detection: Docker/Podman containers, Kubernetes pods, systemd services, SSH sessions (with
+  client IP, tmux/screen), user units, cron. Full process lineage.
+- Alerts for new workloads, GPU jobs, RAM/VRAM jumps, leaks, OOM kills, disk fill rate, GPU temperature and
+  throttling, nvidia-smi failures, zombies, D-state, fork storms, logins, containers, reboots and
+  unreachable hosts. Tiered warn/crit alerts with resolution notices, per-poll batching, repeat suppression
+  and per-host muting.
+- Secrets in command lines (tokens, passwords, API keys, URL credentials) are masked before they leave the host.
+- Resilient by design: keep-alive Telegram client with retries, systemd user service with watchdog, cron
+  guardian, single-instance lock, shutdown and comeback notices that explain how the previous run ended.
+- `sysbot check`, `sysbot query`, `sysbot dry-run`, `sysbot install-service`.

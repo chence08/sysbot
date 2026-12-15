@@ -1,0 +1,33 @@
+# sysbot configuration. Copy to ~/.config/sysbot/config.toml (or pass -c PATH) and edit.
+# Validate with:  sysbot check
+
+[telegram]
+token = "123456789:AAExampleTokenFromBotFather"   # from @BotFather; or set SYSBOT_TELEGRAM_TOKEN
+chat_ids = []                                     # send /start to your bot to learn your chat id
+
+# Thresholds and options for every host. Any key here can be overridden per host below.
+# All available keys and their defaults: see "Configuration reference" in README.md.
+[defaults]
+poll_secs = 15
+# info_alerts = true          # false = only warnings and critical alerts
+# container_alerts = true     # set false on hosts that churn short-lived containers
+# heavy_cpu_pct = 50.0        # a new process is announced once it uses this much CPU,
+# heavy_rss_gib = 2.0         # this much RAM, or any GPU memory
+
+# One table per server. `ssh` is anything `ssh` accepts: an alias from ~/.ssh/config,
+# user@host, or "local" for the machine the bot runs on. Key-based auth is required (no prompts).
+
+[[host]]
+name = "gpu-1"                # short name used in alerts and commands (/status gpu-1)
+ssh = "gpu-1"
+
+[[host]]
+name = "gpu-2"
+ssh = "ops@gpu-2.example.com"
+ssh_args = ["-p", "2222"]
+container_alerts = false
+
+[[host]]
+name = "bastion"
+ssh = "local"
+disk_warn_pct = 80.0
