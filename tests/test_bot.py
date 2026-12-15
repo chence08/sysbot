@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -118,6 +119,24 @@ class LifecycleTests(unittest.TestCase):
             rec = st.take_exit()
             self.assertEqual(rec["result"], "watchdog")
             self.assertIsNone(st.take_exit())  # consumed
+
+    def test_concurrent_state_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = State(d)
+            errors = []
+
+            def hammer(i):
+                for _ in range(50):
+                    st.write({"h%d" % i: BOOT})
+                    if st.read() is None:
+                        errors.append(i)
+            threads = [threading.Thread(target=hammer, args=(i,)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [])
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["state.json"])
 
     def test_single_instance_lock(self):
         with tempfile.TemporaryDirectory() as d:

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import socket
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -92,6 +93,7 @@ class State:
         self.guardian_log = self.dir / "guardian.log"
         self.bot_log = self.dir / "bot.log"
         self._lockf = None
+        self._write_lock = threading.Lock()
 
     def ensure(self):
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -122,13 +124,17 @@ class State:
             return None
 
     def write(self, hosts_boot):
-        try:
-            self.ensure()
-            tmp = self.state.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"alive": time.time(), "pid": os.getpid(), "hosts": hosts_boot}))
-            tmp.replace(self.state)
-        except OSError as e:
-            log.warning("could not write %s: %s", self.state, e)
+        """Atomically replace state.json. Called from several host threads, so serialize writers and
+        give each its own temp file."""
+        with self._write_lock:
+            tmp = self.state.with_name("state.%d.%d.tmp" % (os.getpid(), threading.get_ident()))
+            try:
+                self.ensure()
+                tmp.write_text(json.dumps({"alive": time.time(), "pid": os.getpid(), "hosts": hosts_boot}))
+                tmp.replace(self.state)
+            except OSError as e:
+                log.warning("could not write %s: %s", self.state, e)
+                tmp.unlink(missing_ok=True)
 
     def record_exit(self, env=None):
         """Called from the unit's ExecStopPost; systemd passes the outcome in the environment."""

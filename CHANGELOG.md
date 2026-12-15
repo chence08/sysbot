@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 (2026-12-16)
+
+- Fix a race where two threads writing `state.json` at the same moment could collide on one temp file
+  and skip a write ("could not write state.json" warning).
+
 ## 1.0.0 (2026-12-16)
 
 First public release.

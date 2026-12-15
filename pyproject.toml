@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sysbot"
-version = "1.0.0"
+version = "1.0.1"
 description = "Telegram bot that monitors Linux and NVIDIA GPU servers over SSH: queries, process origins and SRE-style push alerts."
 readme = "README.md"
 license = "MIT"
