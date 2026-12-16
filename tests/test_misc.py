@@ -85,3 +85,48 @@ class ServiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SenderTests(unittest.TestCase):
+    def _tg(self, failures):
+        from sysbot.telegram import Telegram
+
+        class Conn:
+            def __init__(self):
+                self.sent, self.left = [], failures
+
+            def call(self, method, params, **kw):
+                if self.left:
+                    self.left -= 1
+                    raise OSError("network unreachable")
+                self.sent.append(params["text"])
+
+        tg = Telegram.__new__(Telegram)   # no background thread
+        tg.send_conn = Conn()
+        return tg
+
+    def test_waits_out_a_long_outage_and_marks_late_delivery(self):
+        tg = self._tg(failures=12)
+        now = [1000.0]
+        sleeps = []
+
+        def sleep(s):
+            sleeps.append(s)
+            now[0] += s
+        self.assertTrue(tg._deliver(1, "<b>host rebooted</b>", 1000.0, sleep=sleep, clock=lambda: now[0]))
+        self.assertEqual(sleeps[:5], [5, 10, 20, 40, 60])
+        self.assertTrue(tg.send_conn.sent[0].startswith("⏳ <i>raised "))
+        self.assertIn("<b>host rebooted</b>", tg.send_conn.sent[0])
+
+    def test_prompt_delivery_has_no_note(self):
+        tg = self._tg(failures=1)
+        tg._deliver(1, "hi", 1000.0, sleep=lambda s: None, clock=lambda: 1005.0)
+        self.assertEqual(tg.send_conn.sent, ["hi"])
+
+    def test_gives_up_after_a_day(self):
+        tg = self._tg(failures=10**6)
+        now = [0.0]
+
+        def sleep(s):
+            now[0] += s
+        self.assertFalse(tg._deliver(1, "x", 0.0, sleep=sleep, clock=lambda: now[0]))

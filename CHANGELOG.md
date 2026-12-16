@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 (2026-12-16)
+
+- Alerts are no longer dropped when Telegram is unreachable. The sender used to give up after about
+  50 seconds; it now keeps retrying (backing off to once a minute) for up to 24 hours, and a message
+  delivered more than 2 minutes late says when it was raised. This matters after a power cut, when the
+  internet often comes back minutes after the hosts.
+- Every alert sent is now written to the log (`journalctl --user -u sysbot`), so alerts can be audited.
+
 ## 1.1.0 (2026-12-16)
 
 - New `/cpu` command: a `btop`-style per-core view with a bar for each core, the user/system/iowait/steal

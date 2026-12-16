@@ -8,7 +8,7 @@ import threading
 import time
 
 from . import __version__
-from .fmt import dur, esc, strip_html
+from .fmt import dur, esc, short, strip_html
 from .host import HostWorker
 from .lifecycle import HEARTBEATS, LAST_WORDS, State, beat, comeback_message, guarded, sd_notify, watchdog_loop
 from .monitor import LEVEL_ICON
@@ -67,6 +67,8 @@ class Bot:
         if self.quiet:
             return
         msg = "%s %s" % (LEVEL_ICON.get(level, ""), text)
+        if self.tg is not None:
+            log.info("alert [%s]: %s", level, short(strip_html(text).replace("\n", " | "), 300))
         if self.tg is None:
             print("---- [%s] %s\n%s\n" % (level, time.strftime("%H:%M:%S"), strip_html(msg)), flush=True)
             return
@@ -306,7 +308,6 @@ class Bot:
         if chats:
             level, msg = comeback_message(prev_state, exit_rec, self.boots(),
                                           [w.name for w in self.workers if w.snap is None], self.hosts_desc())
-            log.info("startup notice [%s]: %s", level, strip_html(msg))
             self._notify(level, msg)
         self.state.write(self.boots())
         threading.Thread(target=guarded("watchdog", lambda: watchdog_loop(self._limits)), daemon=True,

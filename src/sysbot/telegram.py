@@ -12,7 +12,7 @@ import re
 import threading
 import time
 
-from .fmt import split_html, strip_html
+from .fmt import dur, split_html, strip_html
 from .lifecycle import beat, guarded
 
 log = logging.getLogger("sysbot.telegram")
@@ -72,6 +72,9 @@ class TgConn:
 
 
 class Telegram:
+    MAX_AGE = 24 * 3600        # give up on a message this old
+    LATE_NOTE_AFTER = 120      # say when it was raised if delivered later than this
+
     def __init__(self, token):
         self.token = token
         self.poll_conn = TgConn(token)
@@ -86,7 +89,7 @@ class Telegram:
     def send(self, chat_id, text):
         """Queue a message (split into chunks as needed). Never blocks."""
         for chunk in split_html(text):
-            self.q.put((chat_id, chunk))
+            self.q.put((chat_id, chunk, time.time()))
 
     def send_now(self, chat_ids, text):
         """Blocking best-effort send on a fresh connection, for when the process is about to exit."""
@@ -103,26 +106,43 @@ class Telegram:
         while True:
             beat("tg-sender")
             try:
-                chat_id, chunk = self.q.get(timeout=30)
+                item = self.q.get(timeout=30)
             except queue.Empty:
                 continue
-            for _ in range(5):
+            self._deliver(*item)
+
+    def _deliver(self, chat_id, chunk, queued_at, sleep=time.sleep, clock=time.time):
+        """Send one chunk, waiting out network outages (after a power cut the internet often returns
+        minutes after the host) instead of dropping alerts. Late messages say when they were raised."""
+        wait = 5
+        while True:
+            beat("tg-sender")
+            late = clock() - queued_at
+            if late > self.MAX_AGE:
+                log.error("dropping a message to chat %s queued %s ago", chat_id, dur(late))
+                return False
+            text = chunk
+            if late >= self.LATE_NOTE_AFTER:
+                text = "⏳ <i>raised %s, delivered %s late</i>\n%s" % (
+                    time.strftime("%H:%M", time.localtime(queued_at)), dur(late), chunk)
+            try:
+                self.send_conn.call("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                                                    "disable_web_page_preview": True})
+                if late >= self.LATE_NOTE_AFTER:
+                    log.info("delivered a message %s late", dur(late))
+                return True
+            except TelegramError as e:  # usually HTML Telegram can't parse: resend as plain text
+                log.warning("message rejected (%s); resending as plain text", e)
                 try:
-                    self.send_conn.call("sendMessage", {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML",
-                                                        "disable_web_page_preview": True})
-                    break
-                except TelegramError as e:  # usually HTML Telegram can't parse: resend as plain text
-                    log.warning("message rejected (%s); resending as plain text", e)
-                    try:
-                        self.send_conn.call("sendMessage", {"chat_id": chat_id, "text": strip_html(chunk)[:4000]})
-                    except Exception as e2:
-                        log.error("plain-text send failed: %s", e2)
-                    break
-                except Exception as e:
-                    log.warning("send failed, retrying: %s", e)
-                    time.sleep(10)
-            else:
-                log.error("gave up sending a message to chat %s", chat_id)
+                    self.send_conn.call("sendMessage", {"chat_id": chat_id, "text": strip_html(text)[:4000]})
+                    return True
+                except Exception as e2:
+                    log.error("plain-text send failed: %s", e2)
+                    return False
+            except Exception as e:
+                log.warning("send failed (%s); retrying in %ds", e, wait)
+                sleep(wait)
+                wait = min(wait * 2, 60)
 
 
 def command_of(text):
