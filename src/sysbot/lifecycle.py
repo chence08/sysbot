@@ -176,14 +176,18 @@ def comeback_message(prev_state, exit_rec, boots, unreachable, hosts_desc, now=N
     else:
         down = dur(now - prev_state["alive"])
         last = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(prev_state["alive"]))
-        if exit_rec and exit_rec["ts"] >= prev_state["alive"] - 60:
-            why = EXIT_REASONS.get(exit_rec["result"], "stopped (%(result)s)") % exit_rec
-            level = "info" if exit_rec["result"] == "success" else "warn"
+        if exit_rec and exit_rec["result"] == "handover":
+            lines.append("🔀 <b>sysbot moved</b> from <b>%s</b> to <b>%s</b> (offline %s). Watching %s." % (
+                esc(exit_rec["code"]), esc(exit_rec["status"]), down, hosts_desc))
         else:
-            why = "ended without leaving a reason (killed outside systemd, or power loss)"
-            level = "warn"
-        lines.append("♻️ <b>sysbot back</b>: previous run %s. Offline %s (last alive %s). Watching %s." % (
-            esc(why), down, last, hosts_desc))
+            if exit_rec and exit_rec["ts"] >= prev_state["alive"] - 60:
+                why = EXIT_REASONS.get(exit_rec["result"], "stopped (%(result)s)") % exit_rec
+                level = "info" if exit_rec["result"] == "success" else "warn"
+            else:
+                why = "ended without leaving a reason (killed outside systemd, or power loss)"
+                level = "warn"
+            lines.append("♻️ <b>sysbot back</b>: previous run %s. Offline %s (last alive %s). Watching %s." % (
+                esc(why), down, last, hosts_desc))
         old_boots = prev_state.get("hosts") or {}
         for name, bt in sorted(boots.items()):
             if name in old_boots and abs(bt - old_boots[name]) > 120:

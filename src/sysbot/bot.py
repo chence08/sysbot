@@ -1,13 +1,15 @@
 """The bot: one Telegram chat interface over many monitored hosts."""
+import json
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 
-from . import __version__
+from . import __version__, handover, service
 from .fmt import dur, esc, short, strip_html
 from .host import HostWorker
 from .lifecycle import HEARTBEATS, LAST_WORDS, State, beat, comeback_message, guarded, sd_notify, watchdog_loop
@@ -43,9 +45,11 @@ COMMANDS = [
     ("mute", "Mute non-critical alerts [HOST] [MIN]"),
     ("unmute", "Unmute [HOST]"),
     ("config", "Effective settings for a host"),
+    ("handover", "Move the bot to another host: /handover HOST"),
     ("help", "Help"),
 ]
-FLAGS = {"/new": {"all"}}
+FLAGS = {"/new": {"all"}, "/handover": {"confirm"}}
+CONFIRM_SECS = 120
 EX_CONFIG, EX_TEMPFAIL = 78, 75
 
 
@@ -61,6 +65,15 @@ class Bot:
         self.workers = [HostWorker(h, self._notify, on_snapshot=self._snapshot_done,
                                    collector=collectors.get(h.name)) for h in config.hosts]
         self.by_name = {w.name.lower(): w for w in self.workers}
+        local = [h.name for h in config.hosts if h.local]
+        self.here = local[0] if local else socket.gethostname().split(".")[0]
+        self.remote_run = handover.run_remote
+        self._pending = None                     # (host name, expiry) awaiting /handover HOST confirm
+        self._handover_busy = threading.Lock()
+        self._poll_pause = threading.Event()     # set: telegram_loop confirms what it read, then idles
+        self._poll_acked = threading.Event()
+        self.handed_over = False
+        self._exit = os._exit
 
     # ------------------------------------------------------------------ output
     def _notify(self, level, text):
@@ -74,6 +87,14 @@ class Bot:
             return
         for c in self.cfg.chat_ids:
             self.tg.send(c, msg)
+
+    def _say(self, text):
+        """Message every chat regardless of `quiet` (handover progress)."""
+        if self.tg is None:
+            print(strip_html(text), flush=True)
+            return
+        for c in self.cfg.chat_ids:
+            self.tg.send(c, text)
 
     def _snapshot_done(self, worker):
         now = time.time()
@@ -137,6 +158,8 @@ class Bot:
 
         if cmd == "/hosts":
             return self._hosts_text()
+        if cmd == "/handover":
+            return self._handover_cmd(workers if explicit else [], flags)
         if cmd == "/mute":
             minutes = nums[0] if nums else 60
             for w in workers:
@@ -197,8 +220,82 @@ class Bot:
                 out.append(renderers[cmd](snap, w) + note)
         return "\n\n".join(out)
 
+    # ------------------------------------------------------------------ handover
+    def _handover_cmd(self, workers, flags):
+        if len(workers) != 1:
+            others = [w.name for w in self.workers if not w.host.local]
+            return ("The bot runs on <b>%s</b>. Move it with /handover HOST (one of: %s). The host needs a "
+                    "standby copy of sysbot with the same bot token." % (esc(self.here), esc(", ".join(others))))
+        w = workers[0]
+        if "confirm" not in flags:
+            ok, lines = handover.preflight(w.host, self.cfg, self.here, run=self.remote_run)
+            body = "\n".join(esc(x) for x in lines)
+            if not ok:
+                self._pending = None
+                return "❌ <b>%s can't take over yet</b>\n%s" % (esc(w.name), body)
+            self._pending = (w.name, time.time() + CONFIRM_SECS)
+            return ("<b>Ready to move the bot from %s to %s</b>\n%s\n\nSend /handover %s confirm within %d min."
+                    % (esc(self.here), esc(w.name), body, esc(w.name), CONFIRM_SECS // 60))
+        if self.tg is None:
+            return "Only the running bot can hand over (this is a query or dry run)."
+        if not self._pending or self._pending[0] != w.name or time.time() > self._pending[1]:
+            return "Send /handover %s first: it checks the host, then asks you to confirm." % esc(w.name)
+        if not self._handover_busy.acquire(blocking=False):
+            return "A handover is already in progress."
+        self._pending = None
+        threading.Thread(target=self._handover, args=(w,), daemon=True, name="handover").start()
+        return "🔀 Moving the bot to <b>%s</b>. This takes about a minute." % esc(w.name)
+
+    def _handover(self, w):
+        try:
+            self._handover_steps(w)
+        except Exception as e:
+            log.exception("handover failed")
+            self._resume_after_failed_handover("%s: %s" % (type(e).__name__, e), w.name)
+        finally:
+            if not self.handed_over:
+                self._handover_busy.release()
+
+    def _handover_steps(self, w):
+        ok, lines = handover.preflight(w.host, self.cfg, self.here, run=self.remote_run)
+        if not ok:
+            self._say("❌ <b>Handover to %s cancelled</b>\n%s" % (esc(w.name), "\n".join(esc(x) for x in lines)))
+            return
+        # Stop reading Telegram first, so the copy on the target is the only one polling.
+        self._poll_acked.clear()
+        self._poll_pause.set()
+        self._poll_acked.wait(30)
+        self.quiet = True
+        req = json.dumps({"from": self.here, "to": w.name,
+                          "state": {"alive": time.time(), "pid": os.getpid(), "hosts": self.boots()}})
+        log.info("handing over to %s", w.name)
+        rc, out, err = self.remote_run(w.host, "handover-receive", data=req, timeout=240)
+        res = handover.last_json(out) or {}
+        if not res.get("ok"):
+            why = res.get("error") or (err or out).strip()[-300:] or "exit %s" % rc
+            self._resume_after_failed_handover(why, w.name)
+            return
+        self.handed_over = True
+        log.info("handed over to %s; retiring this copy", w.name)
+        stop = handover.retire_here(handover.is_service_main_pid())
+        msg = ("🔀 <b>%s</b> is now a standby; the bot runs on <b>%s</b>. Move it back with /handover %s."
+               % (esc(self.here), esc(w.name), esc(self.here)))
+        if self.tg is not None:
+            self.tg.send_now(self.cfg.chat_ids, msg)
+        if stop:
+            service.systemctl("stop", "--no-block", service.UNIT_NAME)
+        else:
+            self._exit(0)
+
+    def _resume_after_failed_handover(self, why, name):
+        self.quiet = False
+        self._poll_pause.clear()
+        log.warning("handover to %s failed: %s", name, why)
+        self._say("❌ <b>Handover to %s failed</b>: %s\nThe bot keeps running on <b>%s</b>." % (
+            esc(name), esc(why), esc(self.here)))
+
     def _hosts_text(self):
-        lines = []
+        lines = ["The bot runs on <b>%s</b>." % esc(self.here)]
         for w in self.workers:
             snap = w.snap
             if snap is None or (w.last_error and time.time() - snap.ts > 3 * w.host["poll_secs"]):
@@ -220,6 +317,16 @@ class Bot:
             log.warning("setMyCommands failed: %s", e)
         while True:
             beat("tg-poll")
+            if self._poll_pause.is_set():
+                if not self._poll_acked.is_set():
+                    if offset:  # confirm what we've read, so the next copy doesn't see it again
+                        try:
+                            self.tg.call("getUpdates", http_timeout=15, offset=offset, timeout=0, limit=1)
+                        except Exception as e:
+                            log.warning("could not confirm updates before pausing: %s", e)
+                    self._poll_acked.set()
+                time.sleep(1)
+                continue
             try:
                 params = {"timeout": 25, "allowed_updates": ["message"]}
                 if offset:
@@ -269,6 +376,10 @@ class Bot:
 
     def _on_term(self, signum, frame):
         name = signal.Signals(signum).name
+        if self.handed_over:
+            log.info("stopping after handover")
+            sd_notify("STOPPING=1")
+            os._exit(0)
         if self.state.pause.exists():
             why = "paused on purpose (%s exists, so the guardian won't restart it)" % self.state.pause
         else:

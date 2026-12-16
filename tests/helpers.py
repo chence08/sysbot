@@ -6,9 +6,21 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from sysbot import service  # noqa: E402
 from sysbot.config import DEFAULTS, HostConfig  # noqa: E402
 
 logging.disable(logging.CRITICAL)
+
+
+# Tests must never touch the real user systemd or crontab (a live bot may be installed on this machine).
+def _blocked(*a, **k):
+    raise AssertionError("test tried to touch the real system: %r" % (a,))
+
+
+service.systemctl = _blocked
+service._crontab_get = _blocked
+service._crontab_set = _blocked
+service._run = _blocked
 
 GiB = 2**30
 CLK = 100

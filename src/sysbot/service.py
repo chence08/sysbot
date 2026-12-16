@@ -124,8 +124,9 @@ def install(config_path, guardian=True, start=True, out=print):
     return 0
 
 
-def uninstall(out=print):
-    systemctl("disable", "--now", UNIT_NAME)
+def uninstall(out=print, stop=True):
+    """Remove the unit and the guardian. stop=False leaves a running bot running (handover uses it)."""
+    systemctl(*(("disable", "--now", UNIT_NAME) if stop else ("disable", UNIT_NAME)))
     path = unit_path()
     if path.exists():
         path.unlink()

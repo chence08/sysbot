@@ -33,6 +33,7 @@ DEFAULTS = {
     "ssh_timeout": 40,              # seconds for one collection (ssh + collector)
     "ssh_args": [],                 # extra ssh arguments, e.g. ["-p", "2222"]
     "python": "python3",            # interpreter on the host (needs Python 3.7+)
+    "sysbot_cmd": "",               # how /handover runs sysbot there; "" = `sysbot` on PATH or ~/.local/share/sysbot
     "redact_cmdlines": True,        # mask tokens/passwords in command lines before they leave the host
     "unreachable_after": 3,         # consecutive failed polls before alerting
     # --- new / heavy processes

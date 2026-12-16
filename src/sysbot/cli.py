@@ -2,11 +2,12 @@
 import argparse
 import concurrent.futures
 import dataclasses
+import json
 import logging
 import os
 import sys
 
-from . import __version__, service
+from . import __version__, handover, service
 from . import config as cfgmod
 from .fmt import gib
 from .host import Collector
@@ -20,6 +21,8 @@ EPILOG = """commands:
   dry-run             monitor without Telegram; alerts print to stdout
   install-service     install a systemd user service (+ cron guardian) that keeps the bot running
   uninstall-service   remove the service and the guardian
+  handover-check      (used by /handover over SSH) report whether this host can take over the bot
+  handover-receive    (used by /handover over SSH) take over: adopt the state on stdin, start the service
   version             print the version
 
 config: -c PATH, else $SYSBOT_CONFIG, ./config.toml, ~/.config/sysbot/config.toml
@@ -112,6 +115,8 @@ def main(argv=None):
     i.add_argument("--print", action="store_true", help="print the unit file and cron lines; change nothing")
     sub.add_parser("uninstall-service")
     sub.add_parser("guardian")
+    sub.add_parser("handover-check")
+    sub.add_parser("handover-receive")
     sub.add_parser("record-exit")
     sub.add_parser("version")
     args = ap.parse_args(argv)
@@ -124,7 +129,19 @@ def main(argv=None):
     if cmd == "uninstall-service":
         return service.uninstall()
 
+    if cmd == "handover-check":
+        try:
+            cfg = cfgmod.load(cfgmod.find_config(args.config))
+        except cfgmod.ConfigError as e:
+            print(json.dumps({"error": "config error: %s" % e}))
+            return 0
+        print(json.dumps(handover.check_info(cfg)))
+        return 0
+
     cfg = _load(args)
+    if cmd == "handover-receive":
+        print(json.dumps(handover.receive(cfg, State(cfg.state_dir), sys.stdin.read())))
+        return 0
     if cmd == "record-exit":
         State(cfg.state_dir).record_exit()
         return 0

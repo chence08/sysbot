@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 (2026-12-16)
+
+- New `/handover HOST` command: move the running bot to another monitored host that has a standby copy,
+  from Telegram. It checks the standby first (version, matching token, Telegram reachable, no copy
+  running), asks for confirmation, carries the bot's state over, and retires the old copy only once the
+  new one is up. On any failure the bot stays where it was. `/handover` alone shows where the bot runs.
+- New host option `sysbot_cmd` for standbys that aren't on `PATH` or in `~/.local/share/sysbot`.
+- New subcommands `handover-check` and `handover-receive`, which `/handover` runs over SSH.
+- `/hosts` says which machine runs the bot.
+- `uninstall-service` gains an internal no-stop mode, and the test suite can no longer touch the real
+  systemd or crontab of the machine running it.
+
 ## 1.1.1 (2026-12-16)
 
 - Alerts are no longer dropped when Telegram is unreachable. The sender used to give up after about

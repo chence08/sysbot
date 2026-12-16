@@ -41,6 +41,7 @@ running out, a disk filling up, a GPU throttling, or the OOM killer firing.
 - [Alerts](#alerts)
 - [Where did this process come from?](#where-did-this-process-come-from)
 - [Running it for real](#running-it-for-real)
+- [Moving the bot to another host](#moving-the-bot-to-another-host)
 - [Configuration reference](#configuration-reference)
 - [Security](#security)
 - [How it works](#how-it-works)
@@ -130,6 +131,7 @@ Commands cover every host unless you name one or more: `/top gpu-1`, `/gpu gpu-1
 | `/alerts [HOST]` | Alert conditions that are active now. |
 | `/mute [HOST] [MIN]`, `/unmute [HOST]` | Silence non-critical alerts. Default: 60 minutes, all hosts. Critical alerts still arrive. |
 | `/config HOST` | The effective settings for a host. |
+| `/handover [HOST]` | Move the bot to another monitored host that has a standby copy. See [Moving the bot to another host](#moving-the-bot-to-another-host). |
 
 ## Alerts
 
@@ -201,6 +203,36 @@ sysbot uninstall-service
 > **What this can't cover:** if the machine running the bot loses power or network, nothing on it can
 > tell you. Run the bot on a machine other than the ones it watches, or run a second instance elsewhere.
 
+## Moving the bot to another host
+
+The bot can move itself, from Telegram, to any monitored host that has a **standby copy**: sysbot
+installed and configured with the same bot token, but no service running. This is handy before planned
+maintenance on the machine that runs the bot.
+
+Set up a standby on a host once:
+
+```bash
+git clone https://github.com/chence08/sysbot ~/.local/share/sysbot
+mkdir -p ~/.config/sysbot && cp config.toml ~/.config/sysbot/ && chmod 600 ~/.config/sysbot/config.toml
+```
+
+Don't run `install-service` there. The config can list a different set of hosts; give each host the
+`ssh` target that works *from that machine*. The bot finds the standby through `sysbot` on `PATH` or
+`~/.local/share/sysbot`; set `sysbot_cmd` in the host's block if it lives elsewhere.
+
+Then, in Telegram:
+
+1. `/handover HOST` checks the standby over SSH: its version, that its token matches (only a hash is
+   compared), that it can reach Telegram, that no copy already runs there, and which hosts it would watch.
+   If all is well, it asks you to confirm.
+2. `/handover HOST confirm` (within 2 minutes) moves the bot. The running copy stops reading Telegram,
+   sends its state over (so reboot detection and restart notices carry on), and the standby installs and
+   starts its service and guardian. Only when that copy is up does the old one remove its own service
+   and guardian and exit. It is now the standby, and `/handover OLDHOST` moves the bot back.
+
+If anything fails before the new copy is up, the bot keeps running where it was and tells you why.
+`/handover` with no host shows where the bot runs now.
+
 ## Configuration reference
 
 The config file is read from `-c PATH`, then `$SYSBOT_CONFIG`, then `./config.toml`, then
@@ -228,6 +260,7 @@ vram_warn_pct = 90     # any key below, for this host only
 | `ssh_timeout` | 40 | Seconds allowed for one collection |
 | `ssh_args` | `[]` | Extra ssh arguments, e.g. `["-p", "2222", "-i", "~/.ssh/monitor"]` |
 | `python` | `"python3"` | Interpreter on the host (3.7+) |
+| `sysbot_cmd` | `""` | How `/handover` runs sysbot on the host. Empty: `sysbot` on `PATH`, else `~/.local/share/sysbot` |
 | `redact_cmdlines` | `true` | Mask secrets in command lines on the host, before they are sent anywhere |
 | `unreachable_after` | 3 | Failed polls before a host is reported unreachable |
 | `new_proc_min_age` | 20 | Ignore processes younger than this (seconds) |
