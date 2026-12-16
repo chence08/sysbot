@@ -13,6 +13,7 @@ from .host import HostWorker
 from .lifecycle import HEARTBEATS, LAST_WORDS, State, beat, comeback_message, guarded, sd_notify, watchdog_loop
 from .monitor import LEVEL_ICON
 from .render import (
+    render_cpu,
     render_disk,
     render_gpu,
     render_new,
@@ -29,6 +30,7 @@ log = logging.getLogger("sysbot")
 COMMANDS = [
     ("status", "Overview of all hosts, or one: /status HOST"),
     ("hosts", "Monitored hosts and their state"),
+    ("cpu", "Per-core CPU load, clocks and temperature [HOST]"),
     ("gpu", "GPU detail and GPU processes [HOST]"),
     ("top", "Top CPU processes [HOST] [N]"),
     ("mem", "Top RAM processes [HOST] [N]"),
@@ -169,13 +171,14 @@ class Bot:
 
         renderers = {
             "/status": None,
-            "/gpu": lambda s: render_gpu(s),
-            "/top": lambda s: render_top(s, nums[0] if nums else (12 if explicit else 5), "cpu"),
-            "/mem": lambda s: render_top(s, nums[0] if nums else (12 if explicit else 5), "mem"),
-            "/vram": lambda s: render_top(s, nums[0] if nums else 10, "gpu"),
-            "/new": lambda s: render_new(s, nums[0] if nums else 10, "all" in flags),
-            "/origins": lambda s: render_origins(s, nums[0] if nums else (15 if explicit else 8)),
-            "/disk": lambda s: render_disk(s),
+            "/cpu": lambda s, w: render_cpu(s, list(w.cpu_hist)),
+            "/gpu": lambda s, w: render_gpu(s),
+            "/top": lambda s, w: render_top(s, nums[0] if nums else (12 if explicit else 5), "cpu"),
+            "/mem": lambda s, w: render_top(s, nums[0] if nums else (12 if explicit else 5), "mem"),
+            "/vram": lambda s, w: render_top(s, nums[0] if nums else 10, "gpu"),
+            "/new": lambda s, w: render_new(s, nums[0] if nums else 10, "all" in flags),
+            "/origins": lambda s, w: render_origins(s, nums[0] if nums else (15 if explicit else 8)),
+            "/disk": lambda s, w: render_disk(s),
         }
         if cmd not in renderers:
             return "Unknown command. /help"
@@ -189,7 +192,7 @@ class Bot:
                 out.append((render_status(snap, w.monitor.active_summary()) if explicit else
                             render_overview_line(snap, len(w.monitor.active()))) + note)
             else:
-                out.append(renderers[cmd](snap) + note)
+                out.append(renderers[cmd](snap, w) + note)
         return "\n\n".join(out)
 
     def _hosts_text(self):

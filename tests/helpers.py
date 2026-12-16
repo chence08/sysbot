@@ -34,11 +34,13 @@ def gpu(index=0, mem_used=1 * GiB, mem_total=80 * GiB, util=0.0, temp=40.0, proc
 
 
 def raw(ts=BOOT + 10_000, procs=None, gpus=None, mem_total=64 * GiB, mem_avail=48 * GiB, cpu_total=0, cpu_idle=0,
-        disks=None, oom_kill=0, logins=None, boot_time=BOOT, docker=None, gpu_error=None, swap=(0, 0)):
+        disks=None, oom_kill=0, logins=None, boot_time=BOOT, docker=None, gpu_error=None, swap=(0, 0),
+        cores=None, fields=None):
     return {
-        "ts": ts, "host": "testhost", "clk_tck": CLK, "ncpu": 8, "collector_v": 2, "kernel": "6.0",
+        "ts": ts, "host": "testhost", "clk_tck": CLK, "ncpu": 8, "collector_v": 3, "kernel": "6.0",
         "uptime": ts - boot_time, "boot_time": boot_time, "load": [1.0, 1.0, 1.0],
-        "cpu": {"total": cpu_total, "idle": cpu_idle},
+        "cpu": {"total": cpu_total, "idle": cpu_idle, "cores": cores or {}, "fields": fields,
+                "freq": {}, "temp": None, "model": None},
         "mem": {"MemTotal": mem_total, "MemAvailable": mem_avail, "SwapTotal": swap[0], "SwapFree": swap[1],
                 "Cached": 0, "Dirty": 0},
         "oom_kill": oom_kill,

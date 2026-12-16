@@ -41,6 +41,30 @@ def bar(pct, width=10):
     return "█" * full + "░" * (width - full)
 
 
+_EIGHTHS = " ▏▎▍▌▋▊▉█"
+_LEVELS = "▁▂▃▄▅▆▇█"
+
+
+def fine_bar(pct, width=8):
+    """A bar with 1/8-cell resolution, padded with light shade."""
+    pct = max(0.0, min(100.0, pct or 0.0))
+    eighths = int(round(pct / 100 * width * 8))
+    full, part = divmod(eighths, 8)
+    out = "█" * full + (_EIGHTHS[part] if part else "")
+    return out + "░" * (width - len(out))
+
+
+def level(pct):
+    """One block character whose height shows 0-100%; None (no data) is a space."""
+    if pct is None:
+        return " "
+    return _LEVELS[min(len(_LEVELS) - 1, int(max(0.0, pct) / 100 * len(_LEVELS)))]
+
+
+def spark(values):
+    return "".join(level(v) for v in values)
+
+
 def short(s, n):
     s = str(s)
     return s if len(s) <= n else s[: n - 1] + "…"

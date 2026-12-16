@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-COLLECTOR_VERSION = 2
+COLLECTOR_VERSION = 3
 PAGE = os.sysconf("SC_PAGE_SIZE")
 CLK = os.sysconf("SC_CLK_TCK")
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "nfs", "nfs4", "cifs", "vfat",
@@ -139,10 +139,83 @@ def meminfo():
     return {k: m.get(k, 0) for k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree", "Cached", "Dirty")}
 
 
-def cpu_total():
-    vals = [int(x) for x in read("/proc/stat").splitlines()[0].split()[1:]]
+CPU_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+# hwmon drivers that report the CPU package/die temperature, best first.
+CPU_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal", "x86_pkg_temp", "cpu-thermal")
+ARM_PARTS = {"0xd0c": "Neoverse-N1", "0xd40": "Neoverse-V1", "0xd49": "Neoverse-N2", "0xd4f": "Neoverse-V2",
+             "0xd8e": "Neoverse-N3", "0xd84": "Neoverse-V3", "0xd0b": "Cortex-A76", "0xd08": "Cortex-A72",
+             "0xd03": "Cortex-A53", "0xd05": "Cortex-A55"}
+
+
+def _ticks(fields):
+    vals = [int(x) for x in fields]
     idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
-    return {"total": sum(vals[:8]), "idle": idle}
+    return sum(vals[:8]), idle, vals[:8]
+
+
+def cpu_stats():
+    """Aggregate and per-core jiffy counters from /proc/stat. Offline cores are absent."""
+    total, cores = None, {}
+    for line in read("/proc/stat").splitlines():
+        if not line.startswith("cpu"):
+            break
+        name, *fields = line.split()
+        t, i, vals = _ticks(fields)
+        if name == "cpu":
+            total = {"total": t, "idle": i, "fields": vals}
+        else:
+            cores[name[3:]] = [t, i]
+    total["cores"] = cores
+    return total
+
+
+def cpu_freqs(ids):
+    """Current clock per core in MHz, where cpufreq is exposed (often absent in VMs)."""
+    out = {}
+    for c in ids:
+        v = read("/sys/devices/system/cpu/cpu%s/cpufreq/scaling_cur_freq" % c).strip()
+        if v.isdigit():
+            out[c] = int(v) // 1000
+    return out
+
+
+def cpu_temp():
+    """Hottest reading of the preferred CPU sensor in degrees C; falls back to ACPI thermal zones."""
+    found = {}
+    try:
+        hw = os.listdir("/sys/class/hwmon")
+    except OSError:
+        hw = []
+    for h in hw:
+        d = "/sys/class/hwmon/" + h
+        name = read(d + "/name").strip()
+        if name in CPU_SENSORS:
+            for f in os.listdir(d):
+                v = read(d + "/" + f).strip() if f.startswith("temp") and f.endswith("_input") else ""
+                if v.isdigit():
+                    found[name] = max(found.get(name, 0.0), int(v) / 1000.0)
+    for name in CPU_SENSORS:
+        if name in found:
+            return {"c": found[name], "sensor": name}
+    zones = []
+    for z in range(64):
+        v = read("/sys/class/thermal/thermal_zone%d/temp" % z).strip()
+        if not v:
+            break
+        if v.isdigit() and int(v) > 0:
+            zones.append(int(v) / 1000.0)
+    return {"c": max(zones), "sensor": "acpi"} if zones else None
+
+
+def cpu_model():
+    info = read("/proc/cpuinfo")
+    m = re.search(r"^model name\s*:\s*(.+)$", info, re.M)
+    if m:
+        return re.sub(r"\s+", " ", m.group(1)).strip()
+    part = re.search(r"^CPU part\s*:\s*(0x[0-9a-f]+)", info, re.M)
+    if part:
+        return ARM_PARTS.get(part.group(1), "ARM " + part.group(1))
+    return None
 
 
 def disks():
@@ -238,7 +311,10 @@ def collect(do_redact=True):
     snap["uptime"] = float(read("/proc/uptime").split()[0])
     snap["boot_time"] = round(t0 - snap["uptime"])
     snap["load"] = [float(x) for x in read("/proc/loadavg").split()[:3]]
-    snap["cpu"] = cpu_total()
+    snap["cpu"] = cpu_stats()
+    snap["cpu"]["freq"] = cpu_freqs(snap["cpu"]["cores"])
+    snap["cpu"]["temp"] = cpu_temp()
+    snap["cpu"]["model"] = cpu_model()
     snap["mem"] = meminfo()
     vm = dict(line.split() for line in read("/proc/vmstat").splitlines() if line.count(" ") == 1)
     snap["oom_kill"] = int(vm.get("oom_kill", 0))

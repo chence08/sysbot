@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 (2026-12-16)
+
+- New `/cpu` command: a `btop`-style per-core view with a bar for each core, the user/system/iowait/steal
+  split, a sparkline of recent total load, the clock range, CPU temperature and the CPU model. Hosts with
+  more than 96 cores get a compact heatmap instead.
+- The single-host `/status` now includes a one-character-per-core load strip.
+- The collector (protocol version 3) also reports per-core counters, per-core clocks from cpufreq, the
+  CPU temperature (coretemp, k10temp, zenpower, SoC sensors, or ACPI thermal zones as a fallback) and the
+  CPU model, including common Arm Neoverse cores.
+
 ## 1.0.1 (2026-12-16)
 
 - Fix a race where two threads writing `state.json` at the same moment could collide on one temp file

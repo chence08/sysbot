@@ -4,6 +4,8 @@ import re
 
 from .fmt import GiB, short
 
+CPU_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+
 
 class Snapshot:
     """One collector result for host `label`, enriched using the previous snapshot (if any)."""
@@ -28,11 +30,21 @@ class Snapshot:
 
         same_boot = prev is not None and prev.raw["boot_time"] == raw["boot_time"]
         self.cpu_pct = None
+        self.cpu_split = {}   # user/system/iowait/steal/... as % of all CPU time
+        self.core_pct = {}    # core id (str) -> busy %
         if same_boot:
             dt = raw["cpu"]["total"] - prev.raw["cpu"]["total"]
             di = raw["cpu"]["idle"] - prev.raw["cpu"]["idle"]
             if dt > 0:
                 self.cpu_pct = 100.0 * (1 - di / dt)
+                old, new = prev.raw["cpu"].get("fields"), raw["cpu"].get("fields")
+                if old and new:
+                    self.cpu_split = {k: 100.0 * (b - a) / dt for k, a, b in zip(CPU_FIELDS, old, new, strict=False)}
+            prev_cores = prev.raw["cpu"].get("cores") or {}
+            for c, (t, i) in (raw["cpu"].get("cores") or {}).items():
+                if c in prev_cores and t > prev_cores[c][0]:
+                    pt, pi = prev_cores[c]
+                    self.core_pct[c] = max(0.0, min(100.0, 100.0 * (1 - (i - pi) / (t - pt))))
         wall = (self.ts - prev.ts) if same_boot else 0
         for p in self.procs.values():
             q = prev.procs.get(p["pid"]) if same_boot else None

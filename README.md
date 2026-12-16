@@ -118,7 +118,8 @@ Commands cover every host unless you name one or more: `/top gpu-1`, `/gpu gpu-1
 
 | Command | What you get |
 |---|---|
-| `/status [HOST]` | Every host: a compact overview. One host: CPU, load, RAM, swap, disks, GPUs, logins and active alerts. |
+| `/status [HOST]` | Every host: a compact overview. One host: CPU, a per-core load strip, load, RAM, swap, disks, GPUs, logins and active alerts. |
+| `/cpu [HOST]` | The `btop` CPU panel: a bar per core, total load split into user/system/iowait/steal, a load history sparkline, clock range, CPU temperature and model. Machines with more than 96 cores get a one-block-per-core heatmap. |
 | `/hosts` | Each host's target, reachability, uptime, CPU and GPU count, alerts, and mute state. |
 | `/gpu [HOST]` | Per GPU: utilization, VRAM, temperature, power, throttle reasons, and each GPU process with its origin and lineage. Shows VRAM that no visible process accounts for. |
 | `/top`, `/mem`, `/vram [HOST] [N]` | Top processes by CPU, RAM or VRAM, with their origin. |

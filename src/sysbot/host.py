@@ -1,4 +1,5 @@
 """Per-host collection: run the collector (locally or over SSH) on a schedule and feed the monitor."""
+import collections
 import json
 import logging
 import os
@@ -66,6 +67,7 @@ class HostWorker:
         self.snap = None
         self.last_error = None
         self.first_done = threading.Event()
+        self.cpu_hist = collections.deque(maxlen=30)   # (ts, total CPU %) for the /cpu sparkline
 
     @property
     def heartbeat(self):
@@ -89,6 +91,8 @@ class HostWorker:
             snap = Snapshot(raw, self.snap, label=self.name)
             self.snap = snap
             self.last_error = None
+            if snap.cpu_pct is not None:
+                self.cpu_hist.append((snap.ts, snap.cpu_pct))
             try:
                 self.monitor.update(snap)
             except Exception:

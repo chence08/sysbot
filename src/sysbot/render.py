@@ -2,7 +2,7 @@
 import collections
 import time
 
-from .fmt import GiB, bar, dur, esc, gib, short
+from .fmt import GiB, bar, dur, esc, fine_bar, gib, level, short, spark
 
 THROTTLE_BITS = {0x1: "idle", 0x2: "app-clocks", 0x4: "sw-power-cap", 0x8: "HW-SLOWDOWN", 0x10: "sync-boost",
                  0x20: "SW-THERMAL", 0x40: "HW-THERMAL", 0x80: "HW-POWER-BRAKE", 0x100: "display-clocks"}
@@ -56,6 +56,9 @@ def render_status(snap, active_alerts=""):
     cpu = snap.cpu_pct
     pre.append("CPU  %s %5s  load %.1f/%.1f/%.1f (%d cpu)" % (
         bar(cpu), "%.0f%%" % cpu if cpu is not None else "?", *r["load"], r["ncpu"]))
+    ids = _core_order(snap)
+    for i in range(0, min(len(ids), 96), 32):
+        pre.append("%s %s" % ("Cores" if i == 0 else "     ", "".join(level(snap.core_pct[x]) for x in ids[i:i + 32])))
     mu = 100 - snap.mem_avail_pct
     pre.append("RAM  %s %4.0f%%  %s/%s" % (bar(mu), mu, gib(snap.mem_used), gib(m["MemTotal"])))
     if m["SwapTotal"]:
@@ -79,6 +82,66 @@ def render_status(snap, active_alerts=""):
         out.append("Logins: " + esc(", ".join("%s@%s%s" % (lg["user"], lg["tty"], " from " + lg["from"]
                                                            if lg["from"] else "") for lg in r["logins"])))
     out.append("Active alerts: " + (esc(active_alerts) if active_alerts else "none ✅"))
+    return "\n".join(out)
+
+
+def _core_order(snap):
+    return sorted(snap.core_pct, key=int)
+
+
+def _freq_text(freqs):
+    if not freqs:
+        return ""
+    lo, hi = "%.1f" % (min(freqs) / 1000), "%.1f" % (max(freqs) / 1000)
+    return "%s GHz" % hi if lo == hi else "%s-%s GHz" % (lo, hi)
+
+
+def render_cpu(snap, history=(), heatmap_above=96):
+    """btop-style CPU view: total with mode split and history, then a bar per core (or a heatmap on
+    machines with very many cores). `history` is [(ts, pct), ...] oldest first."""
+    r = snap.raw
+    c = r["cpu"]
+    out = [header(snap, "CPU")]
+    if c.get("model"):
+        out.append(esc(c["model"]))
+    if snap.cpu_pct is None:
+        return "\n".join(out + ["Per-core load needs two samples; try again in a few seconds."])
+    pre = []
+    pre.append("Total %s %3.0f%%" % (fine_bar(snap.cpu_pct, 10), snap.cpu_pct))
+    temp, freq = c.get("temp"), _freq_text(list((c.get("freq") or {}).values()))
+    pre.append("  ".join(x for x in ("%d cores" % (len(c.get("cores") or {}) or r["ncpu"]), freq,
+                                     "%.0f°C" % temp["c"] if temp else "") if x))
+    sp = snap.cpu_split
+    if sp:
+        pre.append("usr %.0f%%  sys %.0f%%  iowait %.0f%%%s" % (
+            sp["user"] + sp["nice"], sp["system"] + sp["irq"] + sp["softirq"], sp["iowait"],
+            "  steal %.0f%%" % sp["steal"] if sp["steal"] >= 0.5 else ""))
+    pre.append("load %.2f %.2f %.2f" % tuple(r["load"]))
+    hist = [p for _, p in history][-30:]
+    if len(hist) >= 2:
+        pre.append("%-30s %s" % (spark(hist), dur(history[-1][0] - history[-len(hist)][0])))
+    pre.append("")
+    ids = _core_order(snap)
+    pct = snap.core_pct
+    if len(ids) > heatmap_above:
+        row = 32
+        pre.append("one block per core, ▁ idle … █ busy")
+        for i in range(0, len(ids), row):
+            chunk = ids[i:i + row]
+            pre.append("%4s %s" % (chunk[0], "".join(level(pct[x]) for x in chunk)))
+    else:
+        rows = (len(ids) + 1) // 2
+        for i in range(rows):
+            cells = []
+            for j in (i, i + rows):
+                if j < len(ids):
+                    cells.append("%3s %s %3.0f%%" % (ids[j], fine_bar(pct[ids[j]], 8), pct[ids[j]]))
+            pre.append("  ".join(cells))
+    out.append("<pre>%s</pre>" % esc("\n".join(pre)))
+    busy = sorted(ids, key=lambda x: -pct[x])[:3]
+    if busy and pct[busy[0]] >= 50:
+        out.append("Busiest cores: " + ", ".join("%s (%.0f%%)" % (x, pct[x]) for x in busy if pct[x] >= 50)
+                   + ". See /top for the processes.")
     return "\n".join(out)
 
 

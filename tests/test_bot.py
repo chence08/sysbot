@@ -5,7 +5,7 @@ from pathlib import Path
 
 from helpers import BOOT, GiB, gpu, proc, raw
 
-from sysbot.bot import Bot
+from sysbot.bot import COMMANDS, Bot
 from sysbot.config import parse
 from sysbot.lifecycle import State, comeback_message
 
@@ -51,6 +51,13 @@ class CommandTests(unittest.TestCase):
         single = bot.handle("/status h2")
         self.assertIn("RAM", single)
         self.assertNotIn("<b>h1</b>", single)
+
+    def test_cpu_command(self):
+        bot = make_bot(self.tmp.name)
+        out = bot.handle("/cpu h1")
+        self.assertIn("<b>h1</b>", out)
+        self.assertIn("CPU", out)
+        self.assertIn("cpu", [c for c, _ in COMMANDS])
 
     def test_unknown_host_is_reported(self):
         bot = make_bot(self.tmp.name)
