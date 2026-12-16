@@ -3,7 +3,6 @@ import json
 import logging
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -65,8 +64,7 @@ class Bot:
         self.workers = [HostWorker(h, self._notify, on_snapshot=self._snapshot_done,
                                    collector=collectors.get(h.name)) for h in config.hosts]
         self.by_name = {w.name.lower(): w for w in self.workers}
-        local = [h.name for h in config.hosts if h.local]
-        self.here = local[0] if local else socket.gethostname().split(".")[0]
+        self.here = handover.local_name(config)
         self.remote_run = handover.run_remote
         self._pending = None                     # (host name, expiry) awaiting /handover HOST confirm
         self._handover_busy = threading.Lock()
@@ -376,7 +374,7 @@ class Bot:
 
     def _on_term(self, signum, frame):
         name = signal.Signals(signum).name
-        if self.handed_over:
+        if self.handed_over or self.state.handing_over.exists():
             log.info("stopping after handover")
             sd_notify("STOPPING=1")
             os._exit(0)

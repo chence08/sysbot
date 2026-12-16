@@ -231,7 +231,21 @@ Then, in Telegram:
    and guardian and exit. It is now the standby, and `/handover OLDHOST` moves the bot back.
 
 If anything fails before the new copy is up, the bot keeps running where it was and tells you why.
-`/handover` with no host shows where the bot runs now.
+`/handover` with no host shows where the bot runs now. Any number of hosts can hold a standby.
+
+**One-way networks.** `/handover` pushes, so the machine running the bot must be able to SSH to the
+target. Some networks only allow the other direction: for example, a machine shared into your Tailscale
+network can be reached but can't connect back. To move the bot to a machine that the current host
+can't reach, run this on the machine that should take over:
+
+```bash
+sysbot takeover            # finds the host running the bot among the hosts in this machine's config
+sysbot takeover gpu-1      # or name it
+```
+
+It stops the running copy over SSH, takes its state and starts the service locally. If the local start
+fails, it sends the bot back. A standby that can't reach the other hosts can only watch itself, and
+`/handover` reports that before you confirm.
 
 ## Configuration reference
 

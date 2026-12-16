@@ -21,8 +21,11 @@ EPILOG = """commands:
   dry-run             monitor without Telegram; alerts print to stdout
   install-service     install a systemd user service (+ cron guardian) that keeps the bot running
   uninstall-service   remove the service and the guardian
+  takeover [HOST]     move the bot to this machine from the host running it (pulls over SSH; use when
+                      that host cannot SSH here, so /handover from Telegram can't push)
   handover-check      (used by /handover over SSH) report whether this host can take over the bot
   handover-receive    (used by /handover over SSH) take over: adopt the state on stdin, start the service
+  handover-release    (used by takeover over SSH) stop the bot here and print its state
   version             print the version
 
 config: -c PATH, else $SYSBOT_CONFIG, ./config.toml, ~/.config/sysbot/config.toml
@@ -117,6 +120,11 @@ def main(argv=None):
     sub.add_parser("guardian")
     sub.add_parser("handover-check")
     sub.add_parser("handover-receive")
+    r = sub.add_parser("handover-release")
+    r.add_argument("token_sha")
+    r.add_argument("to")
+    t = sub.add_parser("takeover")
+    t.add_argument("host", nargs="?", help="the host running the bot (default: find it)")
     sub.add_parser("record-exit")
     sub.add_parser("version")
     args = ap.parse_args(argv)
@@ -142,6 +150,11 @@ def main(argv=None):
     if cmd == "handover-receive":
         print(json.dumps(handover.receive(cfg, State(cfg.state_dir), sys.stdin.read())))
         return 0
+    if cmd == "handover-release":
+        print(json.dumps(handover.release(cfg, State(cfg.state_dir), args.token_sha, args.to)))
+        return 0
+    if cmd == "takeover":
+        return handover.takeover(cfg, State(cfg.state_dir), args.host)
     if cmd == "record-exit":
         State(cfg.state_dir).record_exit()
         return 0

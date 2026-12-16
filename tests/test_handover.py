@@ -253,3 +253,81 @@ class BotHandoverTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def active(state="active"):
+    return mock.patch.object(service, "systemctl",
+                             return_value=subprocess.CompletedProcess([], 0, state + "\n", ""))
+
+
+class PullTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = cfg_for(self.tmp.name)
+        self.state = State(self.tmp.name)
+
+    def test_preflight_suggests_takeover_when_ssh_fails(self):
+        ok, lines = handover.preflight(self.cfg.host("there"), self.cfg, "here",
+                                       run=runner({"handover-check": (255, "", "ssh: connect to host x: timed out")}))
+        self.assertFalse(ok)
+        self.assertIn("run `sysbot takeover` on there", "\n".join(lines))
+
+    def test_release_stops_quietly_and_returns_state(self):
+        self.state.write({"here": BOOT})
+        seen = []
+
+        def uninstall(out):
+            seen.append(self.state.handing_over.read_text())   # the bot sees this while it is stopped
+        with active():
+            res = handover.release(self.cfg, self.state, handover.token_hash(TOKEN), "there", uninstall=uninstall)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(seen, ["there"])
+        self.assertFalse(self.state.handing_over.exists())
+        self.assertEqual(res["from"], "here")
+        self.assertEqual(res["state"]["hosts"], {"here": BOOT})
+
+    def test_release_refuses_other_token_or_idle(self):
+        with active():
+            self.assertFalse(handover.release(self.cfg, self.state, "nope", "there")["ok"])
+        with active("inactive"):
+            res = handover.release(self.cfg, self.state, handover.token_hash(TOKEN), "there")
+        self.assertIn("no sysbot service", res["error"])
+
+    def takeover(self, receive_ok, back_ok=True, check=None):
+        released = json.dumps({"ok": True, "from": "there", "state": {"alive": BOOT, "hosts": {}}})
+        run = runner({"handover-check": (0, json.dumps(check or info(service_active=True)), ""),
+                      "handover-release": (0, released, ""),
+                      "handover-receive": (0, json.dumps({"ok": back_ok}), "")})
+        got, lines = [], []
+
+        def receive_fn(cfg, state, data):
+            got.append(json.loads(data))
+            return {"ok": receive_ok, "error": None if receive_ok else "boom"}
+        with active("inactive"):
+            rc = handover.takeover(self.cfg, self.state, run=run, out=lines.append, receive_fn=receive_fn)
+        return rc, run.calls, got, "\n".join(lines)
+
+    def test_takeover_pulls_the_bot(self):
+        rc, calls, got, text = self.takeover(receive_ok=True)
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(calls[1][1], ("handover-release", handover.token_hash(TOKEN), "here"))
+        self.assertEqual((got[0]["from"], got[0]["to"]), ("there", "here"))
+        self.assertIn("the bot runs on here", text)
+
+    def test_takeover_sends_it_back_if_local_start_fails(self):
+        rc, calls, got, text = self.takeover(receive_ok=False)
+        self.assertEqual(rc, 1)
+        back = json.loads(calls[-1][2])
+        self.assertEqual((calls[-1][1][0], back["from"], back["to"]), ("handover-receive", "here", "there"))
+        self.assertIn("back on there", text)
+
+    def test_takeover_finds_nothing(self):
+        rc, calls, got, text = self.takeover(receive_ok=True, check=info())
+        self.assertEqual(rc, 1)
+        self.assertEqual(got, [])
+        self.assertIn("Found no host running this bot", text)
+
+    def test_takeover_refuses_when_already_here(self):
+        with active():
+            self.assertEqual(handover.takeover(self.cfg, self.state, run=None, out=lambda m: None), 1)

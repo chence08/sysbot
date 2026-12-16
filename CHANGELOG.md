@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 (2026-12-16)
+
+- New `sysbot takeover [HOST]`: run on a standby to pull the bot to it over SSH. Use it where the network
+  only allows connections towards the bot's host, so `/handover` can't push. It stops the running copy
+  quietly, takes its state, starts the service locally, and sends the bot back if that fails.
+- New subcommand `handover-release`, which `takeover` runs over SSH.
+- When `/handover` can't reach a host over SSH, it suggests running `sysbot takeover` on that host.
+
 ## 1.2.0 (2026-12-16)
 
 - New `/handover HOST` command: move the running bot to another monitored host that has a standby copy,

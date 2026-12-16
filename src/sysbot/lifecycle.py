@@ -92,6 +92,7 @@ class State:
         self.pause = self.dir / "PAUSE"           # present = stopped on purpose; guardian leaves it alone
         self.guardian_log = self.dir / "guardian.log"
         self.bot_log = self.dir / "bot.log"
+        self.handing_over = self.dir / "handing-over"   # present while `handover-release` stops the bot
         self._lockf = None
         self._write_lock = threading.Lock()
 

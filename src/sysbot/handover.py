@@ -11,6 +11,11 @@ no service running. The handover runs these steps:
   4. only then does this copy remove its own service and guardian and exit, becoming the standby.
 
 If any step fails before 4, the running bot carries on where it was.
+
+`/handover` pushes: the running bot must be able to SSH to the target. Where the network only allows the
+other direction (the target can reach the bot's host but not vice versa), run `sysbot takeover` on the
+target instead. It pulls: `sysbot handover-release` stops the running copy and returns its state, then
+the target starts its own service with that state. If the local start fails, the bot is sent back.
 """
 import hashlib
 import json
@@ -69,6 +74,10 @@ def preflight(host, cfg, here, run=run_remote):
     if host.local:
         return False, ["The bot already runs on %s." % host.name]
     rc, out, err = run(host, "handover-check", timeout=60)
+    if rc == 255:
+        return False, ["Could not SSH to %s: %s" % (host.name, ((err or "").strip().splitlines() or ["?"])[-1][:200]),
+                       "If %s can reach %s but not the other way round, run `sysbot takeover` on %s instead."
+                       % (host.name, here, host.name)]
     if rc == NOT_INSTALLED:
         return False, ["sysbot is not installed on %s. Install a standby there: clone the repo to "
                        "~/.local/share/sysbot and copy this bot's config (same token) to "
@@ -160,6 +169,80 @@ def receive(cfg, state, data, install=service.install, uninstall=service.uninsta
 
 def _word(s):
     return "".join(c for c in str(s or "?") if not c.isspace()) or "?"
+
+
+def local_name(cfg):
+    import socket
+
+    local = [h.name for h in cfg.hosts if h.local]
+    return local[0] if local else socket.gethostname().split(".")[0]
+
+
+def release(cfg, state, caller_hash, to, uninstall=service.uninstall, wait=20):
+    """`sysbot handover-release`: stop the running bot here quietly and return its state."""
+    if caller_hash != token_hash(cfg.token):
+        return {"ok": False, "error": "the bot here uses a different token"}
+    if service.systemctl("is-active", service.UNIT_NAME).stdout.strip() not in ("active", "activating"):
+        return {"ok": False, "error": "no sysbot service is running here"}
+    state.ensure()
+    state.handing_over.write_text(_word(to))
+    log = []
+    try:
+        uninstall(out=log.append)          # stops the bot; it sees the marker and exits without a goodbye
+    finally:
+        state.handing_over.unlink(missing_ok=True)
+    prev = state.read()
+    if not prev:
+        return {"ok": False, "error": "stopped, but found no state to hand over", "log": log}
+    prev["alive"] = time.time()
+    return {"ok": True, "from": local_name(cfg), "state": prev, "log": log}
+
+
+def takeover(cfg, state, from_name=None, run=run_remote, out=print, receive_fn=None):
+    """`sysbot takeover [HOST]`: pull the bot to this machine from the host that runs it. Returns 0 on success."""
+    receive_fn = receive_fn or receive
+    here = local_name(cfg)
+    if service.systemctl("is-active", service.UNIT_NAME).stdout.strip() in ("active", "activating"):
+        out("The bot already runs here (%s)." % here)
+        return 1
+    if from_name:
+        h = cfg.host(from_name)
+        if h is None or h.local:
+            out("%r is not a remote host in this config." % from_name)
+            return 1
+        candidates = [h]
+    else:
+        candidates = [h for h in cfg.hosts if not h.local]
+    source, mine = None, token_hash(cfg.token)
+    for h in candidates:
+        rc, o, e = run(h, "handover-check", timeout=60)
+        info = last_json(o) or {}
+        if info.get("service_active") and info.get("token_sha") == mine:
+            source = h
+            break
+        out("%s: %s" % (h.name, "not running this bot" if info else
+                        "could not check (exit %s): %s" % (rc, ((e or o).strip().splitlines() or ["?"])[-1][:200])))
+    if source is None:
+        out("Found no host running this bot that this machine can reach.")
+        return 1
+    out("The bot runs on %s; taking it over to %s..." % (source.name, here))
+    rc, o, e = run(source, "handover-release", mine, here, timeout=90)
+    res = last_json(o) or {}
+    if not res.get("ok"):
+        out("%s would not release the bot: %s" % (source.name, res.get("error") or (e or o).strip()[-300:]))
+        return 1
+    req = json.dumps({"from": source.name, "to": here, "state": res["state"]})
+    got = receive_fn(cfg, state, req)
+    if got.get("ok"):
+        out("Done: the bot runs on %s. %s is now a standby." % (here, source.name))
+        return 0
+    out("Starting here failed (%s); sending the bot back to %s." % (got.get("error"), source.name))
+    back = json.dumps({"from": here, "to": source.name, "state": res["state"]})
+    rc, o, e = run(source, "handover-receive", data=back, timeout=240)
+    ok = (last_json(o) or {}).get("ok")
+    out("The bot is back on %s." % source.name if ok else
+        "Could not restart it on %s either: run `sysbot install-service` there." % source.name)
+    return 1
 
 
 # ---------------------------------------------------------------- sender side teardown
