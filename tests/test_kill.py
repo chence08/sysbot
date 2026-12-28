@@ -7,13 +7,14 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from helpers import BOOT, GiB, gpu, host, proc, raw
 
 from sysbot import kill, killer
 from sysbot.bot import Bot
 from sysbot.config import parse
-from sysbot.host import Collector
+from sysbot.host import Collector, SudoError
 from sysbot.snapshot import Snapshot
 
 SLEEP = "import time; print('up', flush=True); time.sleep(60)"
@@ -58,13 +59,24 @@ class RealProcessTests(unittest.TestCase):
         for bad in (1, 0, -1, -p.pid):
             self.assertEqual(killer.send(bad, 0, signal.SIGTERM), "refused")
 
+    def test_sudo_command_line(self):
+        ok = subprocess.CompletedProcess([], 0, b'{"results": {"5": "exited"}}', b"")
+        remote = parse({"host": [{"name": "r", "ssh": "r"}]}, env={}).hosts[0]
+        for h, owner, want in ((host(), "bob", "bob"), (remote, "bob", "bob"), (remote, "1001", "'#1001'")):
+            with mock.patch("sysbot.host.subprocess.run", return_value=ok) as run:
+                Collector(h).kill([(5, 1)], "TERM", owner=owner)
+            cmd = run.call_args[0][0]
+            i = cmd.index("sudo")
+            self.assertEqual(cmd[i:i + 4], ["sudo", "-n", "-u", want])
+            self.assertEqual(i == 0, h.local)
+
     def test_request_survives_the_remote_shell(self):
         p, start = self.spawn(SLEEP)
         c = Collector(host())
         c.host = parse({"host": [{"name": "r", "ssh": "r"}]}, env={}).hosts[0]
         # Stand in for ssh, which joins its arguments and gives them to a shell.
-        c.python = [sys.executable, "-c", "import subprocess, sys; sys.exit(subprocess.call(' '.join(sys.argv[1:]), "
-                                          "shell=True))", sys.executable, "-"]
+        c.prefix = [sys.executable, "-c", "import subprocess, sys; sys.exit(subprocess.call(' '.join(sys.argv[1:]), "
+                                          "shell=True))"]
         self.assertEqual(c.kill([(p.pid, start)], "TERM", 5), {p.pid: "exited"})
 
 
@@ -81,11 +93,12 @@ def snapshot(me="alice"):
 class RuleTests(unittest.TestCase):
     def test_refusals(self):
         s = Snapshot(snapshot(), label="h1")
-        for pid, why in [(200, "system process"), (201, "belongs to bob"), (202, "kernel thread"), (9, "no longer")]:
+        for pid, why in [(200, "system process"), (202, "kernel thread"), (9, "no longer")]:
             self.assertIn(why, kill.refusal(s, pid))
         self.assertIsNone(kill.refusal(s, 100))
         self.assertIn("the bot itself", kill.refusal(s, 100, own={100}))
-        self.assertIsNone(kill.refusal(Snapshot(snapshot("root"), label="h1"), 201))
+        self.assertEqual((kill.sudo_owner(s, 100), kill.sudo_owner(s, 201)), (None, "bob"))
+        self.assertIsNone(kill.sudo_owner(Snapshot(snapshot("root"), label="h1"), 201))
 
     def test_leftovers_are_named_when_the_parent_is_gone(self):
         out = kill.render_results("h1", 100, "x", {100: "exited", 101: "alive"}, tree=True, force=False)
@@ -100,8 +113,8 @@ class Stub:
     def collect(self):
         return json.loads(json.dumps(self.raw))
 
-    def kill(self, targets, sig, wait=10):
-        self.calls.append((targets, sig))
+    def kill(self, targets, sig, wait=10, owner=None):
+        self.calls.append((targets, sig) + ((owner,) if owner else ()))
         if self.error:
             raise self.error
         return {p: "exited" for p, _ in targets}
@@ -183,7 +196,6 @@ class CommandTests(unittest.TestCase):
         out = self.make().handle("/kill h1")
         self.assertIn("/kill 100 h1", out)
         self.assertNotIn("/kill 200", out)
-        self.assertNotIn("/kill 201", out)
 
     def test_no_answer_is_reported_as_unknown(self):
         bot = self.make()
@@ -191,7 +203,31 @@ class CommandTests(unittest.TestCase):
         bot.handle("/kill 100 h1")
         bot.handle("/kill 100 h1 confirm")
         self.join()
-        self.assertIn("may or may not have worked", self.tg.sent[-1])
+        self.assertIn("may or may not have ended", self.tg.sent[-1])
+
+    def test_other_accounts_go_through_sudo(self):
+        bot = self.make()
+        self.assertIn("Belongs to bob, not to the bot's account (alice): this uses sudo", bot.handle("/kill 201"))
+        bot.handle("/kill 201 h1 confirm")
+        self.join()
+        self.assertEqual(self.stubs["h1"].calls, [([(201, 0)], "TERM", "bob")])
+        self.stubs["h1"].error = SudoError("sudo: a password is required")
+        bot.handle("/kill 201")
+        bot.handle("/kill 201 h1 confirm")
+        self.join()
+        self.assertIn("not sent: sudo refused", self.tg.sent[-1])
+        self.assertIn("needs passwordless sudo", self.tg.sent[-1])
+
+    def test_mixed_tree_runs_once_per_owner(self):
+        r = snapshot()
+        r["procs"][1]["user"] = "bob"
+        bot = self.make()
+        self.stubs["h1"].raw = r
+        bot.workers[0].poll_once()
+        bot.handle("/kill 100 tree")
+        bot.handle("/kill 100 h1 tree confirm")
+        self.join()
+        self.assertEqual(self.stubs["h1"].calls, [([(100, 7), (102, 9)], "TERM"), ([(101, 8)], "TERM", "bob")])
 
     def test_query_mode_cannot_kill(self):
         bot = self.make(dry=True)

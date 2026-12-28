@@ -10,7 +10,7 @@ import time
 
 from . import __version__, handover, kill, service
 from .fmt import dur, esc, short, strip_html
-from .host import HostWorker
+from .host import HostWorker, SudoError
 from .lifecycle import HEARTBEATS, LAST_WORDS, State, beat, comeback_message, guarded, sd_notify, watchdog_loop
 from .monitor import LEVEL_ICON
 from .render import (
@@ -258,6 +258,7 @@ class Bot:
         # Remember these exact processes (pid + start time): confirming can't hit anything else.
         self._pending_kill = {"key": (w.name, pid, tree, force), "expires": time.time() + CONFIRM_SECS,
                               "targets": [(p, snap.procs[p]["start_ticks"]) for p in pids],
+                              "owners": {p: kill.sudo_owner(snap, p) for p in pids},
                               "what": short(snap.procs[pid]["cmd"], 80)}
         return "%s\n\nTo go ahead, send within %d min:\n<code>%s</code>" % (
             kill.render_preview(snap, pid, pids, tree, force), CONFIRM_SECS // 60, esc(cmd))
@@ -278,15 +279,17 @@ class Bot:
         _, pid, tree, force = job["key"]
         sig = "KILL" if force else "TERM"
         log.warning("[%s] SIG%s to %s: %s", w.name, sig, [p for p, _ in job["targets"]], job["what"])
-        try:
-            results = w.collector.kill(job["targets"], sig)
-        except Exception as e:
-            log.warning("[%s] kill failed: %s", w.name, e)
-            self._say("❌ <b>[%s]</b> kill %d: no answer from the host, so it may or may not have worked. "
-                      "Check with /proc %d %s\n%s" % (esc(w.name), pid, pid, esc(w.name), esc(short(e, 300))))
-            return
+        results, errors = {}, []
+        for owner in dict.fromkeys(job["owners"].values()):   # one run per account that has to act
+            batch = [t for t in job["targets"] if job["owners"][t[0]] == owner]
+            try:
+                results.update(w.collector.kill(batch, sig, owner=owner))
+            except Exception as e:
+                log.warning("[%s] kill failed: %s", w.name, e)
+                results.update({p: "sudo" if isinstance(e, SudoError) else "unknown" for p, _ in batch})
+                errors.append(str(e))
         log.info("[%s] kill results: %s", w.name, results)
-        self._say(kill.render_results(w.name, pid, job["what"], results, tree, force))
+        self._say(kill.render_results(w.name, pid, job["what"], results, tree, force, errors))
 
     # ------------------------------------------------------------------ handover
     def _handover_cmd(self, workers, flags):

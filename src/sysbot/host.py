@@ -23,6 +23,10 @@ class CollectError(RuntimeError):
     pass
 
 
+class SudoError(CollectError):
+    pass
+
+
 class Collector:
     """Runs collector.py on a host: `ssh HOST python3 -` with the script on stdin (nothing is installed
     remotely), or directly for target "local". SSH connections are multiplexed and kept alive."""
@@ -32,16 +36,17 @@ class Collector:
         self.script = COLLECTOR.read_bytes()
         args = [] if host["redact_cmdlines"] else ["--no-redact"]
         if host.local:
-            self.python = [sys.executable, "-"]
+            self.prefix, self.python = [], [sys.executable, "-"]
         else:
             cdir = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / ("sysbot-ssh-%d" % os.getuid())
             cdir.mkdir(mode=0o700, exist_ok=True)
-            self.python = (["ssh", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            self.prefix = (["ssh", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                          "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
                          "-o", "ControlMaster=auto", "-o", "ControlPath=%s/%%C" % cdir,
                          "-o", "ControlPersist=10m"]
-                        + list(host["ssh_args"]) + [host.target, host["python"], "-"])
-        self.cmd = self.python + args
+                        + list(host["ssh_args"]) + [host.target])
+            self.python = [host["python"], "-"]
+        self.cmd = self.prefix + self.python + args
 
     def collect(self):
         try:
@@ -57,13 +62,20 @@ class Collector:
             raise CollectError("collector printed invalid JSON: %r" % p.stdout[:200]) from None
 
 
-    def kill(self, targets, sig, wait=10):
-        """Signal [(pid, start_ticks), ...] on the host. Returns {pid: outcome}; see killer.py."""
+    def kill(self, targets, sig, wait=10, owner=None):
+        """Signal [(pid, start_ticks), ...] on the host. Returns {pid: outcome}; see killer.py.
+        `owner`: act as this account through sudo, for processes the bot's own account may not signal."""
         req = json.dumps({"targets": targets, "signal": sig, "wait": wait})
-        cmd = self.python + [req if self.host.local else shlex.quote(req)]   # ssh hands it to a remote shell
+        sudo = ["sudo", "-n", "-u", "#" + owner if owner.isdigit() else owner] if owner else []
+        cmd = sudo + self.python + [req]
+        if not self.host.local:   # ssh hands the command to a remote shell
+            cmd = self.prefix + sudo[:3] + [shlex.quote(a) for a in sudo[3:]] + self.python + [shlex.quote(req)]
         p = subprocess.run(cmd, input=KILLER.read_bytes(), capture_output=True, timeout=wait + 30)
         if p.returncode != 0:
-            raise CollectError("exit %d: %s" % (p.returncode, p.stderr.decode(errors="replace").strip()[-300:]))
+            err = p.stderr.decode(errors="replace").strip()[-300:]
+            if owner and "sudo:" in err:   # sudo refused, so nothing was signalled
+                raise SudoError(err)
+            raise CollectError("exit %d: %s" % (p.returncode, err))
         return {int(k): v for k, v in json.loads(p.stdout)["results"].items()}
 
 

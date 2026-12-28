@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 (2026-12-28)
+
+- `/kill` can end other accounts' processes: it acts as the process's owner through `sudo -n`, so the bot's
+  account needs passwordless sudo on that host. The preview says when sudo will be used.
+
 ## 1.4.0 (2026-12-28)
 
 - New `/kill` command: list the biggest GPU and CPU processes, preview one, and end it after a

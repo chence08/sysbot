@@ -1,2 +1,2 @@
 """sysbot: Telegram monitoring and alerting for Linux and NVIDIA GPU hosts over SSH."""
-__version__ = "1.4.0"
+__version__ = "1.5.0"

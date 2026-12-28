@@ -21,10 +21,13 @@ def refusal(snap, pid, own=()):
         return "PID %d (%s) is the bot itself or its parent" % (pid, p["comm"])
     if PROTECTED.match(p["comm"]):
         return "PID %d (%s) is a system process this host needs" % (pid, p["comm"])
-    me = snap.raw.get("me")
-    if me and me != "root" and p["user"] != me:
-        return "PID %d (%s) belongs to %s, and the bot connects as %s" % (pid, p["comm"], p["user"], me)
     return None
+
+
+def sudo_owner(snap, pid):
+    """The account to act as through sudo, or None if the bot's own account may signal the process."""
+    me, user = snap.raw.get("me"), snap.procs[pid]["user"]
+    return None if me in (None, "root", user) else user
 
 
 def render_candidates(snap, n=5):
@@ -63,23 +66,31 @@ def render_preview(snap, pid, pids, tree, force):
     kind = snap.origin(pid)[0].split(":")[0]
     if kind in ("svc", "docker", "podman", "k8s"):
         out.append("⚠ It belongs to a %s, which may restart it." % ("service" if kind == "svc" else "container"))
+    others = sorted({o for o in (sudo_owner(snap, x) for x in pids) if o})
+    if others:
+        out.append("⚠ Belongs to %s, not to the bot's account (%s): this uses sudo." % (
+            esc(", ".join(others)), esc(snap.raw["me"])))
     out.append("SIGKILL: it ends at once and can't save or clean up." if force else
                "SIGTERM: it is asked to stop and can clean up first.")
     return "\n".join(out)
 
 
-def render_results(host, pid, what, results, tree, force):
+def render_results(host, pid, what, results, tree, force, errors=()):
     by = collections.defaultdict(list)
     for x, outcome in sorted(results.items()):
         by[outcome].append(x)
     done = not (set(by) - {"exited", "gone"})
     icon = "✅" if done else "⚠️"
     text = {"exited": "ended", "gone": "had already exited", "alive": "still running",
-            "changed": "is a different process now, left alone", "denied": "not permitted", "refused": "refused"}
+            "changed": "is a different process now, left alone", "denied": "not permitted", "refused": "refused",
+            "sudo": "not sent: sudo refused", "unknown": "no answer, may or may not have ended"}
     lines = ["%s <b>[%s]</b> kill %d: %s" % (icon, esc(host), pid, esc(what))]
     for outcome, pids in by.items():
         shown = ", ".join(map(str, pids[:10])) + (" and %d more" % (len(pids) - 10) if len(pids) > 10 else "")
         lines.append("%s: %s" % (shown, text.get(outcome, esc(outcome))))
+    lines += ["<pre>%s</pre>" % esc(short(e, 300)) for e in errors]
+    if by.get("sudo"):
+        lines.append("Ending other accounts' processes needs passwordless sudo for the bot's account on this host.")
     alive = by.get("alive")
     if alive and force:
         lines.append("It is stuck in the kernel (often a driver or disk wait) and will end when that returns.")

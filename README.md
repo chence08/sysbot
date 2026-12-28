@@ -148,8 +148,8 @@ Add `tree` to include all its descendants, such as GPU workers that would otherw
 `force` to send SIGKILL to a process that ignores SIGTERM.
 
 The confirmation applies to the exact processes in the preview: the host checks each start time, so a PID
-that has been reused is left alone. The bot can only end processes of the account it connects as (any
-process, if that is root), and never uses `sudo`. It refuses init, kernel threads, itself, and processes the
+that has been reused is left alone. For a process of another account, the bot acts as that account through
+`sudo -n`, which needs passwordless sudo on the host; the preview says so. It refuses init, kernel threads, itself, and processes the
 host needs, such as `sshd`, `systemd`, `dockerd` and `tailscaled`. Each kill is logged.
 
 ## Alerts
@@ -327,7 +327,7 @@ earlier versions (`telegram_token`, `chat_ids`, `ssh_host` at the top level) is 
 - **Only listed chats.** The bot answers only the chats in `chat_ids`. Any other chat can only learn its
   own id, by sending `/start`.
 - **Read-only, unless you allow `/kill`.** With `allow_kill = true`, everyone in a listed chat can end
-  processes of the account the bot connects as, so think twice before enabling it for a group chat. No
+  almost any process the bot's account may, including other users' where it has passwordless sudo, so think twice before enabling it for a group chat. No
   other command changes anything on a monitored host, except `/handover`, which moves the bot itself. The collector reads `/proc` and runs
   `nvidia-smi`, `who` and, if allowed, `docker ps`.
 - **Secrets are masked before they leave the host.** In command lines, the values of flags and
