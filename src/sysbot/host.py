@@ -3,6 +3,7 @@ import collections
 import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from .snapshot import Snapshot
 
 log = logging.getLogger("sysbot.host")
 COLLECTOR = Path(__file__).with_name("collector.py")
+KILLER = Path(__file__).with_name("killer.py")
 
 
 class CollectError(RuntimeError):
@@ -30,15 +32,16 @@ class Collector:
         self.script = COLLECTOR.read_bytes()
         args = [] if host["redact_cmdlines"] else ["--no-redact"]
         if host.local:
-            self.cmd = [sys.executable, "-"] + args
+            self.python = [sys.executable, "-"]
         else:
             cdir = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / ("sysbot-ssh-%d" % os.getuid())
             cdir.mkdir(mode=0o700, exist_ok=True)
-            self.cmd = (["ssh", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            self.python = (["ssh", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                          "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
                          "-o", "ControlMaster=auto", "-o", "ControlPath=%s/%%C" % cdir,
                          "-o", "ControlPersist=10m"]
-                        + list(host["ssh_args"]) + [host.target, host["python"], "-"] + args)
+                        + list(host["ssh_args"]) + [host.target, host["python"], "-"])
+        self.cmd = self.python + args
 
     def collect(self):
         try:
@@ -52,6 +55,16 @@ class Collector:
             return json.loads(p.stdout)
         except ValueError:
             raise CollectError("collector printed invalid JSON: %r" % p.stdout[:200]) from None
+
+
+    def kill(self, targets, sig, wait=10):
+        """Signal [(pid, start_ticks), ...] on the host. Returns {pid: outcome}; see killer.py."""
+        req = json.dumps({"targets": targets, "signal": sig, "wait": wait})
+        cmd = self.python + [req if self.host.local else shlex.quote(req)]   # ssh hands it to a remote shell
+        p = subprocess.run(cmd, input=KILLER.read_bytes(), capture_output=True, timeout=wait + 30)
+        if p.returncode != 0:
+            raise CollectError("exit %d: %s" % (p.returncode, p.stderr.decode(errors="replace").strip()[-300:]))
+        return {int(k): v for k, v in json.loads(p.stdout)["results"].items()}
 
 
 class HostWorker:

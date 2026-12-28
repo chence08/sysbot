@@ -254,11 +254,7 @@ def render_proc(snap, pid):
     if not p:
         return None
     kids = snap.children.get(pid, [])
-    desc, stack = [], list(kids)
-    while stack:
-        c = stack.pop()
-        desc.append(c)
-        stack.extend(snap.children.get(c, []))
+    desc = snap.descendants(pid)
     sub_cpu = sum(snap.procs[c]["cpu"] for c in desc if c in snap.procs)
     sub_rss = sum(snap.procs[c]["rss"] for c in desc if c in snap.procs)
     lines = [

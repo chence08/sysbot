@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import __version__, handover, service
+from . import __version__, handover, kill, service
 from .fmt import dur, esc, short, strip_html
 from .host import HostWorker
 from .lifecycle import HEARTBEATS, LAST_WORDS, State, beat, comeback_message, guarded, sd_notify, watchdog_loop
@@ -44,10 +44,11 @@ COMMANDS = [
     ("mute", "Mute non-critical alerts [HOST] [MIN]"),
     ("unmute", "Unmute [HOST]"),
     ("config", "Effective settings for a host"),
+    ("kill", "End a process: /kill PID [HOST] [tree] [force]"),
     ("handover", "Move the bot to another host: /handover HOST"),
     ("help", "Help"),
 ]
-FLAGS = {"/new": {"all"}, "/handover": {"confirm"}}
+FLAGS = {"/new": {"all"}, "/handover": {"confirm"}, "/kill": {"confirm", "tree", "force"}}
 CONFIRM_SECS = 120
 EX_CONFIG, EX_TEMPFAIL = 78, 75
 
@@ -67,6 +68,7 @@ class Bot:
         self.here = handover.local_name(config)
         self.remote_run = handover.run_remote
         self._pending = None                     # (host name, expiry) awaiting /handover HOST confirm
+        self._pending_kill = None                # what /kill ... confirm will do; see _kill_cmd
         self._handover_busy = threading.Lock()
         self._poll_pause = threading.Event()     # set: telegram_loop confirms what it read, then idles
         self._poll_acked = threading.Event()
@@ -158,6 +160,8 @@ class Bot:
             return self._hosts_text()
         if cmd == "/handover":
             return self._handover_cmd(workers if explicit else [], flags)
+        if cmd == "/kill":
+            return self._kill_cmd(workers, nums, flags)
         if cmd == "/mute":
             minutes = nums[0] if nums else 60
             for w in workers:
@@ -217,6 +221,72 @@ class Bot:
             else:
                 out.append(renderers[cmd](snap, w) + note)
         return "\n\n".join(out)
+
+    # ------------------------------------------------------------------ kill
+    def _kill_cmd(self, workers, nums, flags):
+        allowed = [w for w in workers if w.host["allow_kill"]]
+        if not allowed:
+            return ("/kill is off for %s. Set <code>allow_kill = true</code> for the host in the bot's config, "
+                    "then restart the bot." % esc(", ".join(w.name for w in workers)))
+        if not nums:
+            out = []
+            for w in allowed:
+                snap, note = self._snap_or_reason(w)
+                out.append(note if snap is None else kill.render_candidates(snap) + note)
+            return "\n\n".join(out)
+        if len(nums) != 1:
+            return "One PID at a time: /kill PID [HOST] [tree] [force]"
+        pid, tree, force = nums[0], "tree" in flags, "force" in flags
+        if "confirm" in flags:
+            return self._kill_confirm(workers, pid, tree, force)
+
+        self._pending_kill = None
+        found = [(w, w.snap) for w in allowed if w.snap is not None and pid in w.snap.procs]
+        if not found:
+            return "PID %d not found on %s. Try /kill for a list." % (pid, esc(", ".join(w.name for w in allowed)))
+        if len(found) > 1:
+            return "PID %d exists on %s. Name the host: /kill %d HOST" % (
+                pid, esc(", ".join(w.name for w, _ in found)), pid)
+        w, snap = found[0]
+        pids = [pid] + (snap.descendants(pid) if tree else [])
+        own = {os.getpid(), os.getppid()} if w.host.local else set()
+        for p in pids:
+            why = kill.refusal(snap, p, own)
+            if why:
+                return "❌ Not killing %d on <b>%s</b>: %s" % (pid, esc(w.name), esc(why))
+        cmd = " ".join(["/kill", str(pid), w.name] + ["tree"] * tree + ["force"] * force + ["confirm"])
+        # Remember these exact processes (pid + start time): confirming can't hit anything else.
+        self._pending_kill = {"key": (w.name, pid, tree, force), "expires": time.time() + CONFIRM_SECS,
+                              "targets": [(p, snap.procs[p]["start_ticks"]) for p in pids],
+                              "what": short(snap.procs[pid]["cmd"], 80)}
+        return "%s\n\nTo go ahead, send within %d min:\n<code>%s</code>" % (
+            kill.render_preview(snap, pid, pids, tree, force), CONFIRM_SECS // 60, esc(cmd))
+
+    def _kill_confirm(self, workers, pid, tree, force):
+        if self.tg is None:
+            return "Only the running bot can kill processes (this is a query or dry run)."
+        job, w = self._pending_kill, workers[0]
+        if (len(workers) != 1 or not job or job["key"] != (w.name, pid, tree, force)
+                or time.time() > job["expires"]):
+            return "Nothing to confirm. Send /kill %d first (same host and options) to see what it would end." % pid
+        self._pending_kill = None
+        threading.Thread(target=self._kill, args=(w, job), daemon=True, name="kill").start()
+        return "Sending %s to %d process(es) on <b>%s</b>…" % (
+            "SIGKILL" if force else "SIGTERM", len(job["targets"]), esc(w.name))
+
+    def _kill(self, w, job):
+        _, pid, tree, force = job["key"]
+        sig = "KILL" if force else "TERM"
+        log.warning("[%s] SIG%s to %s: %s", w.name, sig, [p for p, _ in job["targets"]], job["what"])
+        try:
+            results = w.collector.kill(job["targets"], sig)
+        except Exception as e:
+            log.warning("[%s] kill failed: %s", w.name, e)
+            self._say("❌ <b>[%s]</b> kill %d: no answer from the host, so it may or may not have worked. "
+                      "Check with /proc %d %s\n%s" % (esc(w.name), pid, pid, esc(w.name), esc(short(e, 300))))
+            return
+        log.info("[%s] kill results: %s", w.name, results)
+        self._say(kill.render_results(w.name, pid, job["what"], results, tree, force))
 
     # ------------------------------------------------------------------ handover
     def _handover_cmd(self, workers, flags):

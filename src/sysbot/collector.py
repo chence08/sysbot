@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 
-COLLECTOR_VERSION = 3
+COLLECTOR_VERSION = 4
 PAGE = os.sysconf("SC_PAGE_SIZE")
 CLK = os.sysconf("SC_CLK_TCK")
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "nfs", "nfs4", "cifs", "vfat",
@@ -307,7 +307,7 @@ def logins():
 def collect(do_redact=True):
     t0 = time.time()
     snap = {"ts": t0, "host": socket.gethostname(), "clk_tck": CLK, "ncpu": os.cpu_count(),
-            "collector_v": COLLECTOR_VERSION, "kernel": os.uname().release}
+            "collector_v": COLLECTOR_VERSION, "me": username(os.getuid()), "kernel": os.uname().release}
     snap["uptime"] = float(read("/proc/uptime").split()[0])
     snap["boot_time"] = round(t0 - snap["uptime"])
     snap["load"] = [float(x) for x in read("/proc/loadavg").split()[:3]]

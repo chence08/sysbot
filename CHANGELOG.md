@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 (2026-12-28)
+
+- New `/kill` command: list the biggest GPU and CPU processes, preview one, and end it after a
+  confirmation. SIGTERM by default, `force` for SIGKILL, `tree` to include descendants. It checks process
+  start times so a reused PID is never hit, and refuses processes the host needs.
+- `/kill` is off by default. Set the new option `allow_kill = true` for the hosts where you want it.
+
 ## 1.3.0 (2026-12-16)
 
 - New `sysbot takeover [HOST]`: run on a standby to pull the bot to it over SSH. Use it where the network

@@ -38,6 +38,7 @@ running out, a disk filling up, a GPU throttling, or the OOM killer firing.
 
 - [Quick start](#quick-start)
 - [Commands](#commands)
+- [Killing processes](#killing-processes)
 - [Alerts](#alerts)
 - [Where did this process come from?](#where-did-this-process-come-from)
 - [Running it for real](#running-it-for-real)
@@ -131,7 +132,25 @@ Commands cover every host unless you name one or more: `/top gpu-1`, `/gpu gpu-1
 | `/alerts [HOST]` | Alert conditions that are active now. |
 | `/mute [HOST] [MIN]`, `/unmute [HOST]` | Silence non-critical alerts. Default: 60 minutes, all hosts. Critical alerts still arrive. |
 | `/config HOST` | The effective settings for a host. |
+| `/kill [PID] [HOST] [tree] [force]` | End a process, after a preview and a confirmation. Off by default. See [Killing processes](#killing-processes). |
 | `/handover [HOST]` | Move the bot to another monitored host that has a standby copy. See [Moving the bot to another host](#moving-the-bot-to-another-host). |
+
+## Killing processes
+
+`/kill` is off until you set `allow_kill = true`, in `[defaults]` or for single hosts, and restart the bot.
+
+1. `/kill` or `/kill HOST` lists the biggest GPU and CPU processes the bot may end, with commands to copy.
+2. `/kill PID [HOST]` shows what the process is, what it uses, where it came from and what might restart it.
+   Nothing is sent yet.
+3. `/kill PID HOST confirm`, within 2 minutes, sends SIGTERM and reports whether the process ended.
+
+Add `tree` to include all its descendants, such as GPU workers that would otherwise keep their VRAM. Add
+`force` to send SIGKILL to a process that ignores SIGTERM.
+
+The confirmation applies to the exact processes in the preview: the host checks each start time, so a PID
+that has been reused is left alone. The bot can only end processes of the account it connects as (any
+process, if that is root), and never uses `sudo`. It refuses init, kernel threads, itself, and processes the
+host needs, such as `sshd`, `systemd`, `dockerd` and `tailscaled`. Each kill is logged.
 
 ## Alerts
 
@@ -274,6 +293,7 @@ vram_warn_pct = 90     # any key below, for this host only
 | `ssh_timeout` | 40 | Seconds allowed for one collection |
 | `ssh_args` | `[]` | Extra ssh arguments, e.g. `["-p", "2222", "-i", "~/.ssh/monitor"]` |
 | `python` | `"python3"` | Interpreter on the host (3.7+) |
+| `allow_kill` | `false` | Allow [`/kill`](#killing-processes) on the host |
 | `sysbot_cmd` | `""` | How `/handover` runs sysbot on the host. Empty: `sysbot` on `PATH`, else `~/.local/share/sysbot` |
 | `redact_cmdlines` | `true` | Mask secrets in command lines on the host, before they are sent anywhere |
 | `unreachable_after` | 3 | Failed polls before a host is reported unreachable |
@@ -306,7 +326,9 @@ earlier versions (`telegram_token`, `chat_ids`, `ssh_host` at the top level) is 
 
 - **Only listed chats.** The bot answers only the chats in `chat_ids`. Any other chat can only learn its
   own id, by sending `/start`.
-- **Read-only.** No command changes anything on a host. The collector reads `/proc` and runs
+- **Read-only, unless you allow `/kill`.** With `allow_kill = true`, everyone in a listed chat can end
+  processes of the account the bot connects as, so think twice before enabling it for a group chat. No
+  other command changes anything on a monitored host, except `/handover`, which moves the bot itself. The collector reads `/proc` and runs
   `nvidia-smi`, `who` and, if allowed, `docker ps`.
 - **Secrets are masked before they leave the host.** In command lines, the values of flags and
   variables ending in `token`, `password`, `secret`, `api_key`, `access_key` and similar are replaced

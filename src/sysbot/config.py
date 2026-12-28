@@ -35,6 +35,7 @@ DEFAULTS = {
     "python": "python3",            # interpreter on the host (needs Python 3.7+)
     "sysbot_cmd": "",               # how /handover runs sysbot there; "" = `sysbot` on PATH or ~/.local/share/sysbot
     "redact_cmdlines": True,        # mask tokens/passwords in command lines before they leave the host
+    "allow_kill": False,            # let /kill end processes here (only those the bot's account may signal)
     "unreachable_after": 3,         # consecutive failed polls before alerting
     # --- new / heavy processes
     "new_proc_min_age": 20,         # ignore processes younger than this (s)

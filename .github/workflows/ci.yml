@@ -22,6 +22,7 @@ jobs:
         if: matrix.python-version == '3.11'
         run: |
           docker run --rm -i python:3.7-slim python3 - < src/sysbot/collector.py | python -c "import json,sys; d=json.load(sys.stdin); print(len(d['procs']), 'procs')"
+          docker run --rm -i python:3.7-slim sh -c 'sleep 60 & s=$(cut -d" " -f22 /proc/$!/stat); exec python3 - "{\"targets\": [[$!, $s]], \"signal\": \"TERM\"}"' < src/sysbot/killer.py | tee /dev/stderr | grep -q exited
 
   lint:
     runs-on: ubuntu-latest

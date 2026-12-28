@@ -82,6 +82,16 @@ class Snapshot:
         """Processes excluding kernel threads."""
         return [p for p in self.procs.values() if p["ppid"] != 2 and p["pid"] != 2]
 
+    def descendants(self, pid):
+        """Every pid below `pid`, parents before children."""
+        out, queue = [], list(self.children.get(pid, []))
+        while queue:
+            c = queue.pop(0)
+            if c != pid and c not in out:
+                out.append(c)
+                queue.extend(self.children.get(c, []))
+        return out
+
     def ancestors(self, pid, limit=15):
         """[proc, parent, grandparent, ...] up to (not including) pid 1."""
         chain, seen = [], set()
