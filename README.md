@@ -132,7 +132,7 @@ Commands cover every host unless you name one or more: `/top gpu-1`, `/gpu gpu-1
 | `/alerts [HOST]` | Alert conditions that are active now. |
 | `/mute [HOST] [MIN]`, `/unmute [HOST]` | Silence non-critical alerts. Default: 60 minutes, all hosts. Critical alerts still arrive. |
 | `/config HOST` | The effective settings for a host. |
-| `/kill [PID] [HOST] [tree] [force]` | End a process, after a preview and a confirmation. Off by default. See [Killing processes](#killing-processes). |
+| `/kill [PID\|gpu] [HOST] [tree] [force]` | End a process, or every GPU process on a host, after a preview and a confirmation. Off by default. See [Killing processes](#killing-processes). |
 | `/handover [HOST]` | Move the bot to another monitored host that has a standby copy. See [Moving the bot to another host](#moving-the-bot-to-another-host). |
 
 ## Killing processes
@@ -146,6 +146,10 @@ Commands cover every host unless you name one or more: `/top gpu-1`, `/gpu gpu-1
 
 Add `tree` to include all its descendants, such as GPU workers that would otherwise keep their VRAM. Add
 `force` to send SIGKILL to a process that ignores SIGTERM.
+
+`/kill gpu [HOST]` ends every GPU process on one host together with their descendants, to free all VRAM. It
+previews and asks for confirmation in the same way. Afterwards it reads the GPUs again and reports the VRAM
+actually freed, plus any process that is still there or was restarted.
 
 The confirmation applies to the exact processes in the preview: the host checks each start time, so a PID
 that has been reused is left alone. For a process of another account, the bot acts as that account through

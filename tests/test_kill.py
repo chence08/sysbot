@@ -229,6 +229,58 @@ class CommandTests(unittest.TestCase):
         self.join()
         self.assertEqual(self.stubs["h1"].calls, [([(100, 7), (102, 9)], "TERM"), ([(101, 8)], "TERM", "bob")])
 
+    def gpu_bot(self):
+        r = snapshot()
+        r["procs"].append(dict(proc(110, "infer", start=5), user="bob"))
+        r["gpus"] = [gpu(mem_used=9 * GiB, procs=[(100, 4 * GiB), (110, 2 * GiB)]),
+                     gpu(1, mem_used=3 * GiB, procs=[(100, 1 * GiB), (200, GiB), (999, GiB)])]
+        bot = self.make()
+        bot.vram_settle_secs = 0
+        self.stubs["h1"].raw = r
+        bot.workers[0].poll_once()
+        return bot, r
+
+    def test_kill_all_gpu(self):
+        bot, r = self.gpu_bot()
+        out = bot.handle("/kill gpu")
+        self.assertIn("2 GPU process(es) and 2 descendant(s), holding 7.0G of the 12.0G", out)
+        self.assertIn("PID 200 (sshd) is a system process", out)      # left alone, and said so
+        self.assertIn("PID 999 is not visible", out)
+        self.assertIn("processes of bob: this uses sudo", out)
+        self.assertIn("<code>/kill gpu h1 confirm</code>", out)
+        self.assertEqual(self.stubs["h1"].calls, [])
+        r["gpus"] = [gpu(mem_used=GiB, procs=[(120, GiB)]), gpu(1, mem_used=0)]   # 120 came up afterwards
+        bot.handle("/kill gpu h1 confirm")
+        self.join()
+        self.assertEqual(self.stubs["h1"].calls, [([(100, 7), (101, 8), (102, 9)], "TERM"),
+                                                  ([(110, 5)], "TERM", "bob")])
+        done = self.tg.sent[-1]
+        self.assertIn("GPU0 VRAM: 9.0G → <b>1.0G</b>", done)
+        self.assertIn("probably restarted: <code>120</code>", done)
+
+    def test_kill_all_gpu_needs_its_own_confirm(self):
+        bot, _ = self.gpu_bot()
+        bot.handle("/kill 100 h1")
+        self.assertIn("Nothing to confirm", bot.handle("/kill gpu h1 confirm"))
+        bot.handle("/kill gpu h1")
+        self.assertIn("Nothing to confirm", bot.handle("/kill gpu h1 force confirm"))
+        self.assertIn("either a PID", bot.handle("/kill gpu 100 h1"))
+        self.assertIn("No GPU processes on h2", bot.handle("/kill gpu h2"))
+        self.assertEqual(self.stubs["h1"].calls, [])
+
+    def test_kill_all_gpu_suggests_force(self):
+        out = kill.render_results("h1", "gpu", "all GPU processes", {100: "alive"}, tree=True, force=False)
+        self.assertIn("/kill gpu h1 force", out)
+
+    def test_kill_all_gpu_names_one_host_at_a_time(self):
+        bot, r = self.gpu_bot()
+        self.stubs["h2"].raw = r
+        bot.workers[1].poll_once()
+        out = bot.handle("/kill gpu")
+        self.assertIn("/kill gpu h1", out)
+        self.assertIn("/kill gpu h2", out)
+        self.assertIsNone(bot._pending_kill)
+
     def test_query_mode_cannot_kill(self):
         bot = self.make(dry=True)
         bot.handle("/kill 100 h1")

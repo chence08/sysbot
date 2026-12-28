@@ -24,6 +24,7 @@ from .render import (
     render_status,
     render_top,
 )
+from .snapshot import Snapshot
 from .telegram import Telegram, command_of
 
 log = logging.getLogger("sysbot")
@@ -44,11 +45,11 @@ COMMANDS = [
     ("mute", "Mute non-critical alerts [HOST] [MIN]"),
     ("unmute", "Unmute [HOST]"),
     ("config", "Effective settings for a host"),
-    ("kill", "End a process: /kill PID [HOST] [tree] [force]"),
+    ("kill", "End a process: /kill PID [HOST] [tree] [force], or all GPU ones: /kill gpu [HOST]"),
     ("handover", "Move the bot to another host: /handover HOST"),
     ("help", "Help"),
 ]
-FLAGS = {"/new": {"all"}, "/handover": {"confirm"}, "/kill": {"confirm", "tree", "force"}}
+FLAGS = {"/new": {"all"}, "/handover": {"confirm"}, "/kill": {"confirm", "tree", "force", "gpu"}}
 CONFIRM_SECS = 120
 EX_CONFIG, EX_TEMPFAIL = 78, 75
 
@@ -68,6 +69,7 @@ class Bot:
         self.here = handover.local_name(config)
         self.remote_run = handover.run_remote
         self._pending = None                     # (host name, expiry) awaiting /handover HOST confirm
+        self.vram_settle_secs = 3                # the driver frees VRAM shortly after a process ends
         self._pending_kill = None                # what /kill ... confirm will do; see _kill_cmd
         self._handover_busy = threading.Lock()
         self._poll_pause = threading.Event()     # set: telegram_loop confirms what it read, then idles
@@ -228,6 +230,12 @@ class Bot:
         if not allowed:
             return ("/kill is off for %s. Set <code>allow_kill = true</code> for the host in the bot's config, "
                     "then restart the bot." % esc(", ".join(w.name for w in workers)))
+        if "gpu" in flags:
+            if nums:
+                return "Use either a PID or <code>gpu</code> (every GPU process), not both."
+            if "confirm" in flags:
+                return self._kill_confirm(workers, "gpu", True, "force" in flags)
+            return self._kill_gpu_preview(allowed, "force" in flags)
         if not nums:
             out = []
             for w in allowed:
@@ -263,13 +271,34 @@ class Bot:
         return "%s\n\nTo go ahead, send within %d min:\n<code>%s</code>" % (
             kill.render_preview(snap, pid, pids, tree, force), CONFIRM_SECS // 60, esc(cmd))
 
+    def _kill_gpu_preview(self, allowed, force):
+        self._pending_kill = None
+        busy = [w for w in allowed if w.snap is not None and any(g["procs"] for g in w.snap.gpus)]
+        if not busy:
+            return "No GPU processes on %s." % esc(", ".join(w.name for w in allowed))
+        if len(busy) > 1:
+            return "Name one host: " + ", ".join("<code>/kill gpu %s</code>" % esc(w.name) for w in busy)
+        w = busy[0]
+        snap = w.snap
+        own = {os.getpid(), os.getppid()} if w.host.local else set()
+        roots, pids, skipped = kill.gpu_targets(snap, own)
+        text = kill.render_gpu_preview(snap, roots, pids, skipped, force)
+        if not pids:
+            return text
+        self._pending_kill = {"key": (w.name, "gpu", True, force), "expires": time.time() + CONFIRM_SECS,
+                              "targets": [(p, snap.procs[p]["start_ticks"]) for p in pids],
+                              "owners": {p: kill.sudo_owner(snap, p) for p in pids},
+                              "what": "all GPU processes"}
+        return "%s\n\nTo go ahead, send within %d min:\n<code>/kill gpu %s%s confirm</code>" % (
+            text, CONFIRM_SECS // 60, esc(w.name), " force" if force else "")
+
     def _kill_confirm(self, workers, pid, tree, force):
         if self.tg is None:
             return "Only the running bot can kill processes (this is a query or dry run)."
         job, w = self._pending_kill, workers[0]
         if (len(workers) != 1 or not job or job["key"] != (w.name, pid, tree, force)
                 or time.time() > job["expires"]):
-            return "Nothing to confirm. Send /kill %d first (same host and options) to see what it would end." % pid
+            return "Nothing to confirm. Send /kill %s first (same host and options) to see what it would end." % pid
         self._pending_kill = None
         threading.Thread(target=self._kill, args=(w, job), daemon=True, name="kill").start()
         return "Sending %s to %d process(es) on <b>%s</b>…" % (
@@ -289,7 +318,19 @@ class Bot:
                 results.update({p: "sudo" if isinstance(e, SudoError) else "unknown" for p, _ in batch})
                 errors.append(str(e))
         log.info("[%s] kill results: %s", w.name, results)
-        self._say(kill.render_results(w.name, pid, job["what"], results, tree, force, errors))
+        text = kill.render_results(w.name, pid, job["what"], results, tree, force, errors)
+        if pid == "gpu":
+            text += "\n" + self._vram_after(w)
+        self._say(text)
+
+    def _vram_after(self, w):
+        """Look at the GPUs again: processes may restart, and some VRAM may belong to ones we can't see."""
+        before = w.snap
+        time.sleep(self.vram_settle_secs)
+        try:
+            return kill.render_vram_change(before, Snapshot(w.collector.collect(), label=w.name))
+        except Exception as e:
+            return "Could not re-read the GPUs: %s" % esc(short(e, 200))
 
     # ------------------------------------------------------------------ handover
     def _handover_cmd(self, workers, flags):

@@ -75,6 +75,62 @@ def render_preview(snap, pid, pids, tree, force):
     return "\n".join(out)
 
 
+def gpu_targets(snap, own=()):
+    """(GPU pids to end, those plus their descendants, reasons for the GPU processes left out)."""
+    roots, pids, skipped = [], [], []
+    for pid in dict.fromkeys(gp["pid"] for g in snap.gpus for gp in g["procs"]):
+        why = ("PID %d is not visible here (another PID namespace?)" % pid if pid not in snap.procs
+               else refusal(snap, pid, own))
+        if why:
+            skipped.append(why)
+            continue
+        roots.append(pid)
+        # Workers without VRAM of their own go too; anything the host needs stays.
+        pids += [p for p in [pid] + snap.descendants(pid) if p not in pids and not refusal(snap, p, own)]
+    return roots, pids, skipped
+
+
+def render_gpu_preview(snap, roots, pids, skipped, force):
+    used = sum(g["mem_used"] for g in snap.gpus)
+    mine = sum(snap.procs[p]["vram"] for p in roots)
+    out = [header(snap, "kill all GPU processes?")]
+    if roots:
+        out.append("%d GPU process(es) and %d descendant(s), holding %s of the %s VRAM in use:" % (
+            len(roots), len([p for p in pids if p not in roots]), gib(mine), gib(used)))
+        pre = []
+        for p in sorted((snap.procs[x] for x in roots), key=lambda p: -p["vram"])[:15]:
+            pre.append("%-7d %-9s %6s  %s" % (p["pid"], short(p["user"], 9), gib(p["vram"]), dur(p["age"])))
+            pre.append("  " + short(p["cmd"], 90))
+        if len(roots) > 15:
+            pre.append("... and %d more" % (len(roots) - 15))
+        out.append("<pre>%s</pre>" % esc("\n".join(pre)))
+    out += ["⚠ Left alone: " + esc(why) for why in skipped]
+    others = sorted({o for o in (sudo_owner(snap, x) for x in pids) if o})
+    if others:
+        out.append("⚠ Includes processes of %s: this uses sudo." % esc(", ".join(others)))
+    if roots:
+        out.append("SIGKILL: they end at once and can't save or clean up." if force else
+                   "SIGTERM: they are asked to stop and can clean up first.")
+    return "\n".join(out)
+
+
+def render_vram_change(before, after):
+    if after.raw.get("gpu_error"):
+        return "GPU error: " + esc(after.raw["gpu_error"])
+    old = {g["index"]: g["mem_used"] for g in before.gpus}
+    lines = ["GPU%d VRAM: %s → <b>%s</b> of %s" % (
+        g["index"], gib(old.get(g["index"], 0)), gib(g["mem_used"]), gib(g["mem_total"])) for g in after.gpus]
+    had = {gp["pid"] for g in before.gpus for gp in g["procs"]}
+    left = [(gp, after.procs.get(gp["pid"])) for g in after.gpus for gp in g["procs"]]
+    for gp, p in left[:10]:
+        lines.append("%s: <code>%d</code> %s · %s" % (
+            "still there" if gp["pid"] in had else "⚠ new, probably restarted", gp["pid"], gib(gp["mem"]),
+            esc(short(p["cmd"] if p else gp["name"], 60))))
+    if not left:
+        lines.append("No GPU processes left.")
+    return "\n".join(lines)
+
+
 def render_results(host, pid, what, results, tree, force, errors=()):
     by = collections.defaultdict(list)
     for x, outcome in sorted(results.items()):
@@ -84,7 +140,7 @@ def render_results(host, pid, what, results, tree, force, errors=()):
     text = {"exited": "ended", "gone": "had already exited", "alive": "still running",
             "changed": "is a different process now, left alone", "denied": "not permitted", "refused": "refused",
             "sudo": "not sent: sudo refused", "unknown": "no answer, may or may not have ended"}
-    lines = ["%s <b>[%s]</b> kill %d: %s" % (icon, esc(host), pid, esc(what))]
+    lines = ["%s <b>[%s]</b> kill %s: %s" % (icon, esc(host), pid, esc(what))]
     for outcome, pids in by.items():
         shown = ", ".join(map(str, pids[:10])) + (" and %d more" % (len(pids) - 10) if len(pids) > 10 else "")
         lines.append("%s: %s" % (shown, text.get(outcome, esc(outcome))))
@@ -96,8 +152,12 @@ def render_results(host, pid, what, results, tree, force, errors=()):
         lines.append("It is stuck in the kernel (often a driver or disk wait) and will end when that returns.")
     elif alive:
         # If the parent is gone, its leftovers have to be named one by one.
-        again = ["%d %s%s force" % (pid, host, " tree" if tree else "")] if pid in alive else [
-            "%d %s force" % (x, host) for x in alive[:5]]
+        if pid == "gpu":
+            again = ["gpu %s force" % host]
+        elif pid in alive:
+            again = ["%d %s%s force" % (pid, host, " tree" if tree else "")]
+        else:
+            again = ["%d %s force" % (x, host) for x in alive[:5]]
         lines.append("Ignored SIGTERM, or still cleaning up. To force it:")
         lines += ["<code>/kill %s</code>" % esc(a) for a in again]
     return "\n".join(lines)

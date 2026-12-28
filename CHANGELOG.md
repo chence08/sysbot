@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0 (2026-12-28)
+
+- `/kill gpu [HOST]` ends every GPU process on a host, with their descendants, to free all VRAM. After the
+  usual preview and confirmation it reports VRAM before and after, and names anything left or restarted.
+
 ## 1.5.0 (2026-12-28)
 
 - `/kill` can end other accounts' processes: it acts as the process's owner through `sudo -n`, so the bot's
